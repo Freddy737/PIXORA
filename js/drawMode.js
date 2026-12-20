@@ -12,9 +12,11 @@ import { loadJSON, saveJSON, serializeDraw, deserializeDraw, Projects } from './
 import { showDialog, confirmDialog, promptDialog, toast } from './ui.js';
 import { pixelsToCanvas } from './exporter.js';
 import { pixelate } from './imageProcessing.js';
+import { encodeGIF, spriteSheetCanvas, playSequence } from './animation.js';
 
 const $ = (s) => document.querySelector(s);
 const MAX_SIZE = 256;
+const MAX_FRAMES = 120;
 
 export class DrawMode {
   constructor(app) {
@@ -29,6 +31,9 @@ export class DrawMode {
     this.customColors = (loadJSON('customColors', []) || []).filter((h) => hexToInt(h) !== null);
     this.stroke = null;
     this.hoverCell = null;
+    this.cur = 0;            // fotograma activo
+    this.onion = false;      // papel cebolla
+    this.playing = false;
     this.saveSession = debounce(() => this._saveSession(), 500);
 
     this.viewport = new PixelViewport($('#draw-stage'), {
@@ -51,8 +56,11 @@ export class DrawMode {
     let restored = false;
     if (s && s.doc) {
       try {
-        this.setDoc(deserializeDraw(s.doc), { keepHistory: false });
+        const d = deserializeDraw(s.doc);
+        if (s.ui) d.cur = s.ui.frame | 0;
+        this.setDoc(d, { keepHistory: false });
         if (s.ui) {
+          this.onion = !!s.ui.onion;
           if (hexToInt(s.ui.color) !== null) this.color = hexToInt(s.ui.color);
           this.brush = clamp(s.ui.brush | 0 || 1, 1, 8);
           this.mirrorX = !!s.ui.mirrorX; this.mirrorY = !!s.ui.mirrorY;
@@ -74,7 +82,16 @@ export class DrawMode {
   }
 
   setDoc(doc, { keepHistory = false } = {}) {
+    this.stop();
+    // Todo documento tiene al menos un fotograma; doc.pixels apunta al activo.
+    if (!doc.frames || !doc.frames.length) doc.frames = [doc.pixels];
+    doc.fps = doc.fps || 8;
+    doc.loop = doc.loop === 'pingpong' ? 'pingpong' : 'loop';
+    this.cur = clamp(doc.cur | 0, 0, doc.frames.length - 1);
+    delete doc.cur;
+    doc.pixels = doc.frames[this.cur];
     this.doc = doc;
+    this._onionCache = null;
     const { canvas, ctx } = makeCanvas(doc.width, doc.height);
     this.off = canvas; this.offCtx = ctx;
     this.imgData = ctx.createImageData(doc.width, doc.height);
@@ -85,6 +102,7 @@ export class DrawMode {
     $('#draw-size').textContent = `${doc.width} × ${doc.height}`;
     this._updateProjectLabel();
     this._updateUndoUI();
+    this._buildTimeline();
     this.saveSession();
   }
 
@@ -185,6 +203,7 @@ export class DrawMode {
       return;
     }
 
+    if (this.playing) { this.stop(); return; }
     const before = this.doc.pixels.slice();
     if (tool === 'fill') {
       if (!inside) return;
@@ -232,36 +251,233 @@ export class DrawMode {
     this.viewport.requestRender();
   }
 
+  /**
+   * Historial con dos tipos de estado:
+   *   {t:'px', f, d}        píxeles de un fotograma (dibujar, rellenar, limpiar)
+   *   {t:'all', frames, cur} todos los fotogramas (añadir, borrar, mover…)
+   */
   _commit(before) {
-    this.history.push(before);
+    this.history.push({ t: 'px', f: this.cur, d: before });
     this.dirty = true;
     this._updateUndoUI();
+    this._updateThumb(this.cur);
     this.viewport.requestRender();
     this.saveSession();
   }
 
+  _capture(like) {
+    if (like.t === 'px') return { t: 'px', f: like.f, d: this.doc.frames[like.f] ? this.doc.frames[like.f].slice() : null };
+    return { t: 'all', frames: this.doc.frames.map((f) => f.slice()), cur: this.cur };
+  }
+
   undo() {
     if (this.stroke) return;
-    const prev = this.history.undo(this.doc.pixels.slice());
-    if (!prev) return;
-    this._restore(prev);
+    const top = this.history.undoStack[this.history.undoStack.length - 1];
+    if (!top) return;
+    this._restore(this.history.undo(this._capture(top)));
   }
 
   redo() {
     if (this.stroke) return;
-    const next = this.history.redo(this.doc.pixels.slice());
-    if (!next) return;
-    this._restore(next);
+    const top = this.history.redoStack[this.history.redoStack.length - 1];
+    if (!top) return;
+    this._restore(this.history.redo(this._capture(top)));
   }
 
-  _restore(pixels) {
-    // Si el historial contiene un lienzo de otro tamaño (p.ej. tras redimensionar)
-    if (pixels.length !== this.doc.pixels.length) return;
-    this.doc.pixels.set(pixels);
+  _restore(st) {
+    this.stop();
+    const n = this.doc.width * this.doc.height;
+    if (st.t === 'px') {
+      const f = this.doc.frames[st.f];
+      if (!f || !st.d || st.d.length !== n) return;
+      f.set(st.d);
+      this.selectFrame(st.f, { silent: true });
+      this._updateThumb(st.f);
+    } else {
+      if (!st.frames.length || st.frames[0].length !== n) return;
+      this.doc.frames = st.frames.map((f) => f.slice());
+      this._buildTimeline();
+      this.selectFrame(clamp(st.cur, 0, this.doc.frames.length - 1), { silent: true });
+    }
     this.dirty = true;
+    this._onionCache = null;
     this._refreshImage();
     this._updateUndoUI();
     this.saveSession();
+  }
+
+  /* =========================================================
+   * Animación: fotogramas, papel cebolla y reproducción
+   * ========================================================= */
+  selectFrame(i, { silent = false } = {}) {
+    if (this.stroke) return;
+    if (this.playing && !silent) this.stop();
+    this.cur = clamp(i, 0, this.doc.frames.length - 1);
+    this.doc.pixels = this.doc.frames[this.cur];
+    this._onionCache = null;
+    this._refreshImage();
+    document.querySelectorAll('#tl-frames .tl-frame').forEach((b) => {
+      const on = +b.dataset.i === this.cur;
+      b.classList.toggle('active', on);
+      if (on) b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+    this._updateFrameButtons();
+    if (!silent) this.saveSession();
+  }
+
+  /** Cambio estructural (añadir, borrar, mover): guarda todo para deshacer. */
+  _structural(fn) {
+    this.stop();
+    const before = { t: 'all', frames: this.doc.frames.map((f) => f.slice()), cur: this.cur };
+    const next = fn();
+    if (next === false) return;
+    this.history.push(before);
+    this.dirty = true;
+    this._buildTimeline();
+    this.selectFrame(next, { silent: true });
+    this._updateUndoUI();
+    this.saveSession();
+  }
+
+  addFrame(copy = false) {
+    if (this.doc.frames.length >= MAX_FRAMES) { toast(`Máximo ${MAX_FRAMES} fotogramas`); return; }
+    this._structural(() => {
+      const f = copy ? this.doc.pixels.slice() : new Uint32Array(this.doc.width * this.doc.height);
+      this.doc.frames.splice(this.cur + 1, 0, f);
+      return this.cur + 1;
+    });
+  }
+
+  async deleteFrame() {
+    if (this.doc.frames.length <= 1) { toast('La animación necesita al menos un fotograma'); return; }
+    this._structural(() => {
+      this.doc.frames.splice(this.cur, 1);
+      return Math.min(this.cur, this.doc.frames.length - 1);
+    });
+  }
+
+  moveFrame(d) {
+    const j = this.cur + d;
+    if (j < 0 || j >= this.doc.frames.length) return;
+    this._structural(() => {
+      const fr = this.doc.frames;
+      [fr[this.cur], fr[j]] = [fr[j], fr[this.cur]];
+      return j;
+    });
+  }
+
+  toggleOnion(v = !this.onion) {
+    this.onion = v;
+    $('#tl-onion').classList.toggle('active', v);
+    this.viewport.requestRender();
+    this.saveSession();
+  }
+
+  setFps(fps) {
+    this.doc.fps = clamp(fps | 0, 1, 30);
+    $('#tl-fps').value = String(this.doc.fps);
+    if (this.playing) { this.stop(); this.play(); }
+    this.dirty = true;
+    this.saveSession();
+  }
+
+  toggleLoopMode() {
+    this.doc.loop = this.doc.loop === 'pingpong' ? 'loop' : 'pingpong';
+    this._updateLoopUI();
+    if (this.playing) { this.stop(); this.play(); }
+    this.dirty = true;
+    this.saveSession();
+  }
+
+  _updateLoopUI() {
+    const pp = this.doc.loop === 'pingpong';
+    const b = $('#tl-loop');
+    b.querySelector('use').setAttribute('href', pp ? '#i-pingpong' : '#i-loop');
+    b.title = pp ? 'Modo de repetición: ida y vuelta' : 'Modo de repetición: bucle';
+    b.classList.toggle('active', pp);
+  }
+
+  togglePlay() { if (this.playing) this.stop(); else this.play(); }
+
+  play() {
+    if (this.doc.frames.length < 2) { toast('Añade más fotogramas para ver la animación'); return; }
+    if (this.stroke) return;
+    // Pre-renderizamos cada fotograma para que la reproducción sea fluida
+    this._playCanvases = this.doc.frames.map((f) => pixelsToCanvas(f, this.doc.width, this.doc.height, 1));
+    this._seq = playSequence(this.doc.frames.length, this.doc.loop);
+    this._seqPos = 0;
+    this.playIdx = this._seq[0];
+    this.playing = true;
+    $('#tl-play use').setAttribute('href', '#i-pause');
+    $('#tl-play').title = 'Pausar (Enter)';
+    this._timer = setInterval(() => {
+      this._seqPos = (this._seqPos + 1) % this._seq.length;
+      this.playIdx = this._seq[this._seqPos];
+      document.querySelectorAll('#tl-frames .tl-frame').forEach((b) => b.classList.toggle('playing', +b.dataset.i === this.playIdx));
+      this.viewport.requestRender();
+    }, 1000 / this.doc.fps);
+    this.viewport.requestRender();
+  }
+
+  stop() {
+    if (!this.playing) return;
+    clearInterval(this._timer);
+    this.playing = false;
+    this._playCanvases = null;
+    $('#tl-play use').setAttribute('href', '#i-play');
+    $('#tl-play').title = 'Reproducir (Enter)';
+    document.querySelectorAll('#tl-frames .tl-frame.playing').forEach((b) => b.classList.remove('playing'));
+    this.viewport.requestRender();
+  }
+
+  _buildTimeline() {
+    const el = $('#tl-frames');
+    el.innerHTML = '';
+    this.doc.frames.forEach((f, i) => {
+      const b = document.createElement('button');
+      b.className = 'tl-frame' + (i === this.cur ? ' active' : '');
+      b.dataset.i = i;
+      b.title = `Fotograma ${i + 1}`;
+      b.innerHTML = `<span>${i + 1}</span>`;
+      b.prepend(this._thumbCanvas(f));
+      b.addEventListener('click', () => this.selectFrame(i));
+      el.appendChild(b);
+    });
+    $('#tl-fps').value = String(this.doc.fps);
+    this._updateLoopUI();
+    $('#tl-onion').classList.toggle('active', this.onion);
+    this._updateFrameButtons();
+  }
+
+  _thumbCanvas(f) {
+    const c = pixelsToCanvas(f, this.doc.width, this.doc.height, 1);
+    const k = 38 / Math.max(this.doc.width, this.doc.height);
+    c.style.width = Math.max(1, Math.round(this.doc.width * k)) + 'px';
+    c.style.height = Math.max(1, Math.round(this.doc.height * k)) + 'px';
+    return c;
+  }
+
+  _updateThumb(i) {
+    const b = document.querySelector(`#tl-frames .tl-frame[data-i="${i}"]`);
+    if (!b || !this.doc.frames[i]) return;
+    b.querySelector('canvas').replaceWith(this._thumbCanvas(this.doc.frames[i]));
+  }
+
+  _updateFrameButtons() {
+    const n = this.doc.frames.length;
+    $('#tl-del').disabled = n <= 1;
+    $('#tl-left').disabled = this.cur <= 0;
+    $('#tl-right').disabled = this.cur >= n - 1;
+  }
+
+  /** Lienzos semitransparentes del fotograma anterior y siguiente. */
+  _onionLayers() {
+    if (this._onionCache) return this._onionCache;
+    const fr = this.doc.frames, w = this.doc.width, h = this.doc.height;
+    const prev = this.cur > 0 ? pixelsToCanvas(fr[this.cur - 1], w, h, 1) : null;
+    const next = this.cur < fr.length - 1 ? pixelsToCanvas(fr[this.cur + 1], w, h, 1) : null;
+    this._onionCache = { prev, next };
+    return this._onionCache;
   }
 
   /* =========================================================
@@ -284,7 +500,18 @@ export class DrawMode {
     ctx.fillRect(x0, y0, W, H);
 
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(this.off, x0, y0, W, H);
+    if (this.playing && this._playCanvases) {
+      ctx.drawImage(this._playCanvases[this.playIdx], x0, y0, W, H);
+    } else {
+      // Papel cebolla: fotograma anterior y siguiente en transparencia
+      if (this.onion && this.doc.frames.length > 1) {
+        const { prev, next } = this._onionLayers();
+        if (next) { ctx.globalAlpha = 0.18; ctx.drawImage(next, x0, y0, W, H); }
+        if (prev) { ctx.globalAlpha = 0.35; ctx.drawImage(prev, x0, y0, W, H); }
+        ctx.globalAlpha = 1;
+      }
+      ctx.drawImage(this.off, x0, y0, W, H);
+    }
 
     // Cuadrícula (solo si las celdas son suficientemente grandes)
     if (this.showGrid && v.scale >= 5) {
@@ -325,7 +552,7 @@ export class DrawMode {
     ctx.strokeRect(Math.round(x0) - 0.5, Math.round(y0) - 0.5, Math.round(W) + 1, Math.round(H) + 1);
 
     // Vista previa del pincel bajo el cursor
-    if (this.hoverCell && !this.viewport.spaceHeld && (this.tool === 'pencil' || this.tool === 'eraser')) {
+    if (this.hoverCell && !this.playing && !this.viewport.spaceHeld && (this.tool === 'pencil' || this.tool === 'eraser')) {
       const n = this.brush, off = Math.floor((n - 1) / 2);
       const [hx, hy] = this.hoverCell;
       for (const [px, py] of this._mirrorPoints(hx, hy)) {
@@ -504,7 +731,8 @@ export class DrawMode {
 
   async clearCanvas() {
     if (!this.doc.pixels.some((p) => p !== 0)) return;
-    if (!(await confirmDialog('Se borrarán todos los píxeles del lienzo. Podrás deshacerlo con Ctrl+Z.', { title: 'Limpiar lienzo', ok: 'Limpiar', danger: true }))) return;
+    const many = this.doc.frames.length > 1;
+    if (!(await confirmDialog(`Se borrarán todos los píxeles ${many ? 'de este fotograma' : 'del lienzo'}. Podrás deshacerlo con Ctrl+Z.`, { title: many ? 'Limpiar fotograma' : 'Limpiar lienzo', ok: 'Limpiar', danger: true }))) return;
     const before = this.doc.pixels.slice();
     this.doc.pixels.fill(0);
     this._refreshImage();
@@ -568,12 +796,51 @@ export class DrawMode {
   }
 
   downloadItems() {
-    return [
-      { title: 'Dibujo' },
-      { label: 'Descargar PNG…', sub: 'Elige la escala (píxeles nítidos)', icon: 'i-image', run: () => this.askDownloadPNG() },
+    const n = this.doc.frames.length;
+    const items = [{ title: 'Dibujo' }];
+    if (n > 1) {
+      items.push(
+        { label: 'GIF animado…', sub: `${n} fotogramas a ${this.doc.fps} FPS`, icon: 'i-film', run: () => this.askExportAnim('gif') },
+        { label: 'Hoja de sprites (PNG)…', sub: 'Todos los fotogramas en una imagen', icon: 'i-grid', run: () => this.askExportAnim('sheet') },
+      );
+    }
+    items.push(
+      { label: n > 1 ? 'PNG del fotograma actual…' : 'Descargar PNG…', sub: 'Elige la escala (píxeles nítidos)', icon: 'i-image', run: () => this.askDownloadPNG() },
       { label: 'Descargar PNG 1:1', sub: `${this.doc.width}×${this.doc.height} px, tamaño original`, icon: 'i-download', run: () => this.downloadPNG(1) },
       { label: 'Proyecto (JSON)', sub: 'Para compartir o importar', icon: 'i-share', run: () => this.app.exportJSON() },
-    ];
+    );
+    return items;
+  }
+
+  /** Exporta la animación como GIF o como hoja de sprites. */
+  async askExportAnim(kind) {
+    const { width: w, height: h } = this.doc;
+    const maxSide = kind === 'gif' ? 1024 : 4096;
+    const scales = [1, 2, 4, 8, 16].filter((s) => Math.max(w, h) * s <= maxSide);
+    const def = scales.reduce((best, s) => (Math.max(w, h) * s <= 512 ? s : best), 1);
+    const body = document.createElement('div');
+    body.innerHTML = `<label class="field"><span>Escala</span><select id="an-scale">${scales.map((s) => `<option value="${s}" ${s === def ? 'selected' : ''}>${s}× — ${w * s}×${h * s} px por fotograma</option>`).join('')}</select></label>
+      <p class="small">${kind === 'gif'
+        ? `${this.doc.frames.length} fotogramas a ${this.doc.fps} FPS, ${this.doc.loop === 'pingpong' ? 'ida y vuelta' : 'en bucle'}. Se repite sin fin.`
+        : 'Los fotogramas se colocan en orden, de izquierda a derecha.'}</p>`;
+    const scale = await showDialog({
+      title: kind === 'gif' ? 'Exportar GIF animado' : 'Exportar hoja de sprites', body,
+      actions: [{ label: 'Cancelar', value: null }, { label: 'Descargar', value: 'ok', variant: 'primary' }],
+      getValue: (b) => +b.querySelector('#an-scale').value,
+    });
+    if (!scale) return;
+    const base = sanitizeFilename(this.doc.name || 'animacion');
+    try {
+      if (kind === 'gif') {
+        const blob = encodeGIF(this.doc.frames, w, h, { scale, fps: this.doc.fps, mode: this.doc.loop });
+        downloadBlob(blob, `${base}.gif`);
+      } else {
+        const { canvas, cols, rows } = spriteSheetCanvas(this.doc.frames, w, h, scale);
+        downloadBlob(await canvasToBlob(canvas), `${base}_sprites_${cols}x${rows}.png`);
+      }
+    } catch (e) {
+      toast(e.message || 'No se pudo exportar', 'error');
+    }
   }
 
   async askDownloadPNG() {
@@ -616,7 +883,7 @@ export class DrawMode {
     const ok = saveJSON('session:draw', {
       doc: serializeDraw(this.doc),
       dirty: this.dirty,
-      ui: { color: intToHex(this.color), brush: this.brush, mirrorX: this.mirrorX, mirrorY: this.mirrorY, showGrid: this.showGrid },
+      ui: { color: intToHex(this.color), brush: this.brush, mirrorX: this.mirrorX, mirrorY: this.mirrorY, showGrid: this.showGrid, frame: this.cur, onion: this.onion },
     });
     if (!ok && !this._warnedQuota) { this._warnedQuota = true; toast('Almacenamiento lleno: libera espacio en la galería', 'error', 4000); }
   }
@@ -634,6 +901,12 @@ export class DrawMode {
     if (k === 'g') { this.toggleGrid(); return true; }
     if (k === 'x') { this.toggleMirror('x'); return true; }
     if (k === 'y') { this.toggleMirror('y'); return true; }
+    if (k === 'arrowleft' || k === ',') { this.selectFrame(this.cur - 1); return true; }
+    if (k === 'arrowright' || k === '.') { this.selectFrame(this.cur + 1); return true; }
+    if (k === 'enter') { this.togglePlay(); return true; }
+    if (k === 'o') { this.toggleOnion(); return true; }
+    if (k === 'n') { this.addFrame(false); return true; }
+    if (k === 'd') { this.addFrame(true); return true; }
     if (k === '[') { this._brushStep(-1); return true; }
     if (k === ']') { this._brushStep(1); return true; }
     return false;
@@ -689,6 +962,17 @@ export class DrawMode {
       const z = b.dataset.zoom;
       if (z === 'fit') this.viewport.fit(); else this.viewport.zoomAt(z === 'in' ? 1.4 : 1 / 1.4);
     }));
+
+    // Línea de tiempo
+    $('#tl-play').addEventListener('click', () => this.togglePlay());
+    $('#tl-fps').addEventListener('change', (e) => this.setFps(+e.target.value));
+    $('#tl-loop').addEventListener('click', () => this.toggleLoopMode());
+    $('#tl-onion').addEventListener('click', () => this.toggleOnion());
+    $('#tl-add').addEventListener('click', () => this.addFrame(false));
+    $('#tl-dup').addEventListener('click', () => this.addFrame(true));
+    $('#tl-left').addEventListener('click', () => this.moveFrame(-1));
+    $('#tl-right').addEventListener('click', () => this.moveFrame(1));
+    $('#tl-del').addEventListener('click', () => this.deleteFrame());
 
     // Panel inferior en móvil
     $('#draw-panel-toggle').addEventListener('click', () => this._toggleSheet(true));

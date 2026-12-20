@@ -2,7 +2,7 @@
  * Service worker de PIXORA: permite usar la app sin conexión.
  * Estrategia: precache del "app shell" + red primero (caché si no hay conexión). Cambia VERSION al publicar cambios.
  */
-const VERSION = 'pixora-v1.3.0';
+const VERSION = 'pixora-v1.4.0';
 const SHELL = [
   './',
   './index.html',
@@ -19,6 +19,7 @@ const SHELL = [
   './js/imageProcessing.js',
   './js/drawMode.js',
   './js/cbnMode.js',
+  './js/animation.js',
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png',

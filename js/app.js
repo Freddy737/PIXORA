@@ -225,12 +225,13 @@ class App {
         thumbBtn.textContent = 'Archivo dañado';
       }
       const pct = doc && doc.type === 'cbn' ? cbnPercent(doc) : null;
+      const nFrames = doc && doc.frames ? doc.frames.length : 1;
       card.appendChild(thumbBtn);
       const info = document.createElement('div');
       info.className = 'g-info';
       info.innerHTML = `<div class="g-name" title="${escapeHtml(meta.name)}">${escapeHtml(meta.name || 'Sin nombre')}</div>
         <div class="g-meta"><span class="badge ${meta.type === 'cbn' ? 'cbn' : ''}">${meta.type === 'cbn' ? 'Color por nº' : 'Dibujo'}</span>
-        <span>${meta.w}×${meta.h}</span>${pct !== null ? `<span>· ${pct}%</span>` : ''}</div>
+        <span>${meta.w}×${meta.h}</span>${pct !== null ? `<span>· ${pct}%</span>` : ''}${nFrames > 1 ? `<span>· ${nFrames} fotogramas</span>` : ''}</div>
         <div class="g-meta">${escapeHtml(formatDate(meta.updated))}</div>`;
       card.appendChild(info);
       const actions = document.createElement('div');
@@ -319,6 +320,7 @@ class App {
       if (k === '+' || k === '=') { this.mode.viewport.zoomAt(1.25); return; }
       if (k === '-' || k === '_') { this.mode.viewport.zoomAt(0.8); return; }
       if (k === '0') { this.mode.viewport.fit(); return; }
+      if (e.key === 'Enter' && e.target.closest && e.target.closest('button')) return;
       if (this.mode.handleKey(e)) e.preventDefault();
     });
     window.addEventListener('keyup', (e) => {
@@ -342,6 +344,8 @@ class App {
       ['B', 'Pincel / pintar'], ['E', 'Borrador'], ['F', 'Relleno (dibujo)'], ['I o Alt + clic', 'Cuentagotas (dibujo)'],
       ['H', 'Herramienta mover'], ['G', 'Cuadrícula (dibujo)'], ['X / Y', 'Espejo horizontal / vertical'],
       ['[ / ]', 'Tamaño del pincel'], ['Clic derecho', 'Borrar'],
+      ['Enter', 'Reproducir / pausar animación'], ['← / →', 'Fotograma anterior / siguiente'],
+      ['N / D', 'Nuevo fotograma / duplicar'], ['O', 'Papel cebolla'],
       ['1 – 9, ← / →', 'Elegir color (color por nº)'], ['N', 'Ocultar números'], ['V', 'Plantilla / coloreada'],
     ];
     showDialog({

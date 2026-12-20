@@ -51,33 +51,53 @@ export function storageUsage() {
  * Serialización de documentos
  * ------------------------------------------------------------------ */
 
-/** Dibujo libre: los píxeles se guardan como índices a una paleta + RLE. */
+/**
+ * Dibujo libre: los píxeles se guardan como índices a una paleta común + RLE.
+ * Con animación, "frames" guarda cada fotograma; "data" mantiene el primero
+ * para que los proyectos sigan siendo compatibles con versiones anteriores.
+ */
 export function serializeDraw(doc) {
   const map = new Map();
   const palette = [];
-  const idx = new Int16Array(doc.pixels.length);
-  for (let i = 0; i < doc.pixels.length; i++) {
-    const c = doc.pixels[i];
-    if (c === 0) { idx[i] = -1; continue; }
-    let k = map.get(c);
-    if (k === undefined) { k = palette.length; map.set(c, k); palette.push(intToHex(c)); }
-    idx[i] = k;
-  }
-  return {
-    v: 1, type: 'draw', id: doc.id || null, name: doc.name || '',
+  const frames = doc.frames && doc.frames.length ? doc.frames : [doc.pixels];
+  const encoded = frames.map((px) => {
+    const idx = new Int16Array(px.length);
+    for (let i = 0; i < px.length; i++) {
+      const c = px[i];
+      if (c === 0) { idx[i] = -1; continue; }
+      let k = map.get(c);
+      if (k === undefined) { k = palette.length; map.set(c, k); palette.push(intToHex(c)); }
+      idx[i] = k;
+    }
+    return rleEncode(idx);
+  });
+  const out = {
+    v: 2, type: 'draw', id: doc.id || null, name: doc.name || '',
     width: doc.width, height: doc.height,
-    palette, data: rleEncode(idx),
+    palette, data: encoded[0],
   };
+  if (encoded.length > 1) out.frames = encoded;
+  if (doc.fps) out.fps = doc.fps;
+  if (doc.loop) out.loop = doc.loop;
+  return out;
 }
 
 export function deserializeDraw(obj) {
   const w = obj.width | 0, h = obj.height | 0;
   if (w < 1 || h < 1 || w > 512 || h > 512) throw new Error('Tamaño de lienzo no válido');
   const pal = (obj.palette || []).map((hx) => hexToInt(hx) || 0);
-  const idx = rleDecode(obj.data, w * h);
-  const pixels = new Uint32Array(w * h);
-  for (let i = 0; i < idx.length; i++) pixels[i] = idx[i] >= 0 ? (pal[idx[i]] || 0) : 0;
-  return { type: 'draw', id: obj.id || null, name: obj.name || '', width: w, height: h, pixels };
+  const list = Array.isArray(obj.frames) && obj.frames.length ? obj.frames.slice(0, 200) : [obj.data];
+  const frames = list.map((data) => {
+    const idx = rleDecode(data, w * h);
+    const px = new Uint32Array(w * h);
+    for (let i = 0; i < idx.length; i++) px[i] = idx[i] >= 0 ? (pal[idx[i]] || 0) : 0;
+    return px;
+  });
+  const fps = Math.min(30, Math.max(1, obj.fps | 0 || 8));
+  return {
+    type: 'draw', id: obj.id || null, name: obj.name || '', width: w, height: h,
+    pixels: frames[0], frames, fps, loop: obj.loop === 'pingpong' ? 'pingpong' : 'loop',
+  };
 }
 
 /** Color por número: paleta, solución (target) y progreso del usuario (painted). */
