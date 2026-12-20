@@ -3,7 +3,7 @@
  * Estrategia: precache del "app shell" + stale-while-revalidate para
  * peticiones del mismo origen. Cambia VERSION al publicar cambios.
  */
-const VERSION = 'pixora-v1.1.0';
+const VERSION = 'pixora-v1.2.0';
 const SHELL = [
   './',
   './index.html',

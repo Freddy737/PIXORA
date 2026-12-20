@@ -27,11 +27,49 @@ class App {
 
     const last = loadJSON('lastMode', 'draw');
     this.setMode(last === 'cbn' ? 'cbn' : 'draw');
+    this._bindHome();
+    this.showHome(); // la app siempre abre en el menú de inicio
   }
 
   get mode() { return this.modes[this.modeName]; }
 
+  /* ---------------- Menú de inicio ---------------- */
+  _bindHome() {
+    $('#home').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-home]');
+      if (!b) return;
+      const a = b.dataset.home;
+      if (a === 'draw' || a === 'cbn') { this.setMode(a); this.hideHome(); }
+      if (a === 'continue') this.hideHome();
+      if (a === 'gallery') this.openGallery();
+      if (a === 'theme') this.setTheme(this.theme === 'dark' ? 'light' : 'dark');
+    });
+    const brand = $('#brand-home');
+    brand.addEventListener('click', () => this.showHome());
+    brand.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.showHome(); } });
+  }
+
+  showHome() {
+    const n = Projects.list().length;
+    $('#home-gallery-count').textContent = n ? `${n} proyecto${n === 1 ? '' : 's'} guardado${n === 1 ? '' : 's'}` : 'Tus proyectos guardados';
+    $('#home-continue').querySelector('svg').nextSibling.textContent = `Continuar: ${this.modeName === 'cbn' ? 'Color por número' : 'Dibujo libre'}`;
+    const h = $('#home');
+    h.classList.remove('out');
+    h.hidden = false;
+    this.homeOpen = true;
+  }
+
+  hideHome() {
+    if (!this.homeOpen) return;
+    this.homeOpen = false;
+    const h = $('#home');
+    h.classList.add('out');
+    setTimeout(() => { if (!this.homeOpen) h.hidden = true; }, 200);
+    this.mode.activate();
+  }
+
   setMode(name) {
+    if (this.homeOpen) this.hideHome();
     this.modeName = name;
     saveJSON('lastMode', name);
     $('#view-draw').hidden = name !== 'draw';
@@ -53,6 +91,8 @@ class App {
   _updateThemeUI() {
     const light = this.theme === 'light';
     $('#theme-label').textContent = light ? 'Modo oscuro' : 'Modo claro';
+    $('#home-theme-label').textContent = light ? 'Modo oscuro' : 'Modo claro';
+    $('#home [data-home="theme"] use').setAttribute('href', light ? '#i-moon' : '#i-sun');
     $('#menu-more [data-action="theme"] use').setAttribute('href', light ? '#i-moon' : '#i-sun');
     document.querySelector('meta[name="theme-color"]').content = light ? '#ebebf3' : '#14141c';
   }
@@ -260,6 +300,7 @@ class App {
   _bindKeyboard() {
     window.addEventListener('keydown', (e) => {
       if ($('#app-dialog').open || $('#gallery-dialog').open) return;
+      if (this.homeOpen) return;
       if (isTypingTarget(e.target)) return;
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();

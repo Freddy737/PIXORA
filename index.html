@@ -25,7 +25,7 @@
 <body>
   <!-- ============ BARRA SUPERIOR ============ -->
   <header class="topbar">
-    <div class="brand">
+    <div class="brand" id="brand-home" role="button" tabindex="0" title="Menú de inicio">
       <img src="icons/icon.svg" alt="" width="28" height="28" />
       <span class="brand-name">PIX<b>ORA</b></span>
     </div>
@@ -66,6 +66,37 @@
       </div>
     </div>
   </header>
+
+  <!-- ============ MENÚ DE INICIO ============ -->
+  <section class="home" id="home" aria-label="Menú de inicio">
+    <div class="home-inner">
+      <div class="home-logo" aria-hidden="true">
+        <img src="icons/icon.svg" alt="" width="132" height="132" />
+      </div>
+      <h1 class="home-title">PIX<b>ORA</b></h1>
+      <p class="home-tag">Crea pixel art y colorea por números</p>
+
+      <div class="home-cards">
+        <button class="home-card" data-home="draw">
+          <span class="hc-ic hc-a"><svg class="ic"><use href="#i-brush"/></svg></span>
+          <span class="hc-txt"><strong>Dibujo libre</strong><small>Crea pixel art desde cero, píxel a píxel</small></span>
+        </button>
+        <button class="home-card" data-home="cbn">
+          <span class="hc-ic hc-b"><svg class="ic"><use href="#i-hash"/></svg></span>
+          <span class="hc-txt"><strong>Color por número</strong><small>Convierte una foto en una hoja para colorear</small></span>
+        </button>
+        <button class="home-card" data-home="gallery">
+          <span class="hc-ic hc-c"><svg class="ic"><use href="#i-grid"/></svg></span>
+          <span class="hc-txt"><strong>Galería</strong><small id="home-gallery-count">Tus proyectos guardados</small></span>
+        </button>
+      </div>
+
+      <div class="home-foot">
+        <button class="btn btn-ghost" data-home="continue" id="home-continue"><svg class="ic"><use href="#i-reset"/></svg>Continuar donde lo dejé</button>
+        <button class="btn btn-ghost" data-home="theme"><svg class="ic"><use href="#i-moon"/></svg><span id="home-theme-label">Modo claro</span></button>
+      </div>
+    </div>
+  </section>
 
   <main>
     <!-- ============ MODO DIBUJO LIBRE ============ -->
