@@ -330,6 +330,7 @@ main { position: relative; min-height: 0; }
   height: 40px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-2); padding: 0 10px; outline: none;
 }
 .field select:focus, .field input:focus { border-color: var(--accent); }
+#cbn-grid-custom { margin-top: 6px; }
 .check { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 13px; color: var(--text-2); cursor: pointer; }
 .check input { width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
 .setup-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 8px; }

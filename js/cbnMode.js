@@ -21,7 +21,7 @@ import {
 } from './utils.js';
 import { loadJSON, saveJSON, serializeCbn, deserializeCbn, Projects } from './storage.js';
 import { confirmDialog, promptDialog, toast } from './ui.js';
-import { gridSizeFor, pixelate, quantize, denoise, compactPalette } from './imageProcessing.js';
+import { gridSizeFor, pixelate, quantize, denoise, compactPalette, MAX_GRID } from './imageProcessing.js';
 import { cbnTemplateCanvas, cbnColoredCanvas, cbnLegendCanvas, cbnSheetCanvas, numberFontSize, font, pixelsToCanvas } from './exporter.js';
 
 const $ = (s) => document.querySelector(s);
@@ -59,7 +59,12 @@ export class CbnMode {
     });
 
     const st = loadJSON('cbnSetup', {});
-    if (st.grid) $('#cbn-grid').value = String(st.grid);
+    if (st.grid) {
+      const opt = [...$('#cbn-grid').options].some((o) => o.value === String(st.grid));
+      $('#cbn-grid').value = opt ? String(st.grid) : 'otro';
+      if (!opt) $('#cbn-grid-custom').value = String(st.grid);
+    }
+    $('#cbn-grid-custom').hidden = $('#cbn-grid').value !== 'otro';
     if (st.colors) $('#cbn-colors').value = String(st.colors);
     if (typeof st.denoise === 'boolean') $('#cbn-denoise').checked = st.denoise;
 
@@ -96,7 +101,8 @@ export class CbnMode {
    */
   generatePreview() {
     if (!this.src) return;
-    const cols = +$('#cbn-grid').value;
+    const cols = this._gridCols();
+    if (!cols) return;
     const maxColors = +$('#cbn-colors').value;
     const useDenoise = $('#cbn-denoise').checked;
     saveJSON('cbnSetup', { grid: cols, colors: maxColors, denoise: useDenoise });
@@ -121,6 +127,19 @@ export class CbnMode {
     pc.getContext('2d').putImageData(pixelsToCanvas(px, cols, rows, 1).getContext('2d').getImageData(0, 0, cols, rows), 0, 0);
     $('#cbn-setup-info').textContent = `${cols} × ${rows} celdas · ${palette.length} colores`;
     $('#cbn-create').disabled = false;
+  }
+
+  /** Ancho del grid elegido (lista o valor personalizado entre 8 y MAX_GRID). */
+  _gridCols() {
+    const sel = $('#cbn-grid').value;
+    if (sel !== 'otro') return +sel;
+    const v = parseInt($('#cbn-grid-custom').value, 10);
+    if (!(v >= 8 && v <= MAX_GRID)) {
+      $('#cbn-setup-info').textContent = `Escribe un ancho entre 8 y ${MAX_GRID} celdas.`;
+      $('#cbn-create').disabled = true;
+      return 0;
+    }
+    return v;
   }
 
   async createFromPreview() {
@@ -718,7 +737,13 @@ export class CbnMode {
       if (f) this.setImage(f);
     });
     const regen = debounce(() => this.generatePreview(), 80);
-    $('#cbn-grid').addEventListener('change', regen);
+    $('#cbn-grid').addEventListener('change', () => {
+      const custom = $('#cbn-grid').value === 'otro';
+      $('#cbn-grid-custom').hidden = !custom;
+      if (custom) { if (!$('#cbn-grid-custom').value) $('#cbn-grid-custom').value = '150'; $('#cbn-grid-custom').focus(); }
+      regen();
+    });
+    $('#cbn-grid-custom').addEventListener('input', debounce(() => this.generatePreview(), 400));
     $('#cbn-colors').addEventListener('change', regen);
     $('#cbn-denoise').addEventListener('change', regen);
     $('#cbn-create').addEventListener('click', () => this.createFromPreview());

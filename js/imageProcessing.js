@@ -12,9 +12,12 @@
  */
 import { clamp, rgbToInt } from './utils.js';
 
+/** Tamaño máximo del grid (celdas por lado) en Color por número. */
+export const MAX_GRID = 300;
+
 /** Calcula filas a partir del ancho en celdas respetando la proporción. */
 export function gridSizeFor(srcW, srcH, cols) {
-  const rows = clamp(Math.round((cols * srcH) / srcW), 1, 256);
+  const rows = clamp(Math.round((cols * srcH) / srcW), 1, MAX_GRID);
   return { cols, rows };
 }
 
