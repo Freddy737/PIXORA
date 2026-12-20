@@ -1,0 +1,351 @@
+/**
+ * PixelArte — punto de entrada.
+ * Gestiona: cambio de modo, barra superior, galería, tema, atajos de
+ * teclado, importación/exportación JSON y registro de la PWA.
+ */
+import { DrawMode } from './drawMode.js';
+import { CbnMode } from './cbnMode.js';
+import { Projects, deserializeAny, loadJSON, saveJSON, storageUsage } from './storage.js';
+import { toast, setupMenu, showDialog, confirmDialog, promptDialog, escapeHtml } from './ui.js';
+import { thumbnailCanvas } from './exporter.js';
+import { downloadBlob, sanitizeFilename, formatDate, isTypingTarget } from './utils.js';
+
+const $ = (s) => document.querySelector(s);
+
+class App {
+  constructor() {
+    this.theme = document.documentElement.dataset.theme || 'dark';
+    this.draw = new DrawMode(this);
+    this.cbn = new CbnMode(this);
+    this.modes = { draw: this.draw, cbn: this.cbn };
+
+    this._bindTopbar();
+    this._bindGallery();
+    this._bindKeyboard();
+    this._bindLifecycle();
+    this._updateThemeUI();
+
+    const last = loadJSON('lastMode', 'draw');
+    this.setMode(last === 'cbn' ? 'cbn' : 'draw');
+  }
+
+  get mode() { return this.modes[this.modeName]; }
+
+  setMode(name) {
+    this.modeName = name;
+    saveJSON('lastMode', name);
+    $('#view-draw').hidden = name !== 'draw';
+    $('#view-cbn').hidden = name !== 'cbn';
+    document.querySelectorAll('.mode-switch [data-mode]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.mode === name)));
+    this.mode.activate();
+  }
+
+  /* ---------------- Tema ---------------- */
+  setTheme(t) {
+    this.theme = t;
+    document.documentElement.dataset.theme = t;
+    try { localStorage.setItem('pxa:theme', t); } catch { /* sin almacenamiento */ }
+    this._updateThemeUI();
+    this.draw.themeChanged();
+    this.cbn.themeChanged();
+  }
+
+  _updateThemeUI() {
+    const light = this.theme === 'light';
+    $('#theme-label').textContent = light ? 'Modo oscuro' : 'Modo claro';
+    $('#menu-more [data-action="theme"] use').setAttribute('href', light ? '#i-moon' : '#i-sun');
+    document.querySelector('meta[name="theme-color"]').content = light ? '#ebebf3' : '#14141c';
+  }
+
+  /** Colores del tablero de transparencia según el tema. */
+  checkerColors() {
+    return this.theme === 'light' ? ['#ffffff', '#e3e3ea'] : ['#3a3a46', '#2e2e38'];
+  }
+
+  accent() {
+    return getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#8b6cff';
+  }
+
+  /* ---------------- Barra superior ---------------- */
+  _bindTopbar() {
+    document.querySelectorAll('.mode-switch [data-mode]').forEach((b) => b.addEventListener('click', () => this.setMode(b.dataset.mode)));
+    $('#btn-save').addEventListener('click', () => this.mode.save());
+    $('#btn-gallery').addEventListener('click', () => this.openGallery());
+
+    // Menú Descargar: su contenido depende del modo activo
+    const dlBtn = $('#btn-download'), dlMenu = $('#menu-download');
+    dlBtn.addEventListener('click', () => this._fillDownloadMenu(), true);
+    setupMenu(dlBtn, dlMenu);
+
+    setupMenu($('#btn-more'), $('#menu-more'));
+    $('#menu-more').addEventListener('click', (e) => {
+      const a = e.target.closest('[data-action]');
+      if (!a) return;
+      const act = a.dataset.action;
+      if (act === 'theme') this.setTheme(this.theme === 'dark' ? 'light' : 'dark');
+      if (act === 'import-json') $('#json-import-file').click();
+      if (act === 'export-json') this.exportJSON();
+      if (act === 'shortcuts') this.showShortcuts();
+      if (act === 'install') this._install();
+    });
+    $('#json-import-file').addEventListener('change', (e) => {
+      const f = e.target.files[0];
+      e.target.value = '';
+      if (f) this.importJSON(f);
+    });
+  }
+
+  _fillDownloadMenu() {
+    const menu = $('#menu-download');
+    menu.innerHTML = '';
+    for (const it of this.mode.downloadItems()) {
+      if (it.title) {
+        const t = document.createElement('div');
+        t.className = 'menu-title';
+        t.textContent = it.title;
+        menu.appendChild(t);
+        continue;
+      }
+      const b = document.createElement('button');
+      b.setAttribute('role', 'menuitem');
+      b.innerHTML = `<svg class="ic"><use href="#${it.icon}"/></svg><span>${escapeHtml(it.label)}<span class="menu-sub">${escapeHtml(it.sub || '')}</span></span>`;
+      b.addEventListener('click', () => it.run());
+      menu.appendChild(b);
+    }
+  }
+
+  /* ---------------- JSON (compartir proyectos) ---------------- */
+  exportJSON() {
+    const data = this.mode.serialize();
+    if (!data) { toast('No hay ningún proyecto que exportar'); return; }
+    const out = { app: 'PixelArte', ...data, exported: new Date().toISOString() };
+    const blob = new Blob([JSON.stringify(out)], { type: 'application/json' });
+    downloadBlob(blob, `${sanitizeFilename(data.name || (data.type === 'cbn' ? 'color-por-numero' : 'pixel-art'))}.pixelarte.json`);
+    toast('Proyecto exportado. Compártelo y ábrelo con «Importar proyecto».', 'ok', 3500);
+  }
+
+  async importJSON(file) {
+    try {
+      const text = await file.text();
+      const obj = JSON.parse(text);
+      const doc = deserializeAny(obj);
+      doc.id = null; // un proyecto importado siempre es nuevo
+      const target = doc.type === 'cbn' ? this.cbn : this.draw;
+      this.setMode(doc.type);
+      if (await target.loadDoc(doc)) toast(`«${doc.name || 'Proyecto'}» importado`, 'ok');
+    } catch (e) {
+      toast('No se pudo importar: ' + (e.message || 'archivo no válido'), 'error', 4000);
+    }
+  }
+
+  /* ---------------- Galería ---------------- */
+  _bindGallery() {
+    const dlg = $('#gallery-dialog');
+    this.galleryFilter = 'all';
+    $('#gallery-close').addEventListener('click', () => dlg.close());
+    dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+    document.querySelectorAll('#gallery-filter button').forEach((b) => b.addEventListener('click', () => {
+      this.galleryFilter = b.dataset.filter;
+      document.querySelectorAll('#gallery-filter button').forEach((x) => x.classList.toggle('active', x === b));
+      this.renderGallery();
+    }));
+  }
+
+  openGallery() {
+    this.renderGallery();
+    const dlg = $('#gallery-dialog');
+    if (!dlg.open) dlg.showModal();
+  }
+
+  renderGallery() {
+    const grid = $('#gallery-grid');
+    grid.innerHTML = '';
+    const list = Projects.list().filter((p) => this.galleryFilter === 'all' || p.type === this.galleryFilter);
+    if (!list.length) {
+      grid.innerHTML = `<div class="g-empty">
+        <p><strong>Aún no hay proyectos aquí.</strong></p>
+        <p>Pulsa «Guardar» en la barra superior para añadir tu trabajo a la galería.</p></div>`;
+    }
+    for (const meta of list) {
+      const card = document.createElement('div');
+      card.className = 'g-card';
+      let doc = null;
+      try { const raw = Projects.get(meta.id); doc = raw ? deserializeAny(raw) : null; } catch { doc = null; }
+      const thumbBtn = document.createElement('button');
+      thumbBtn.className = 'g-thumb';
+      thumbBtn.title = 'Abrir';
+      if (doc) {
+        const c = thumbnailCanvas(doc);
+        // Escalado entero para que la miniatura se vea nítida
+        const k = Math.max(1, Math.floor(150 / Math.max(c.width, c.height)));
+        c.style.width = c.width * k + 'px';
+        c.style.height = c.height * k + 'px';
+        thumbBtn.appendChild(c);
+      } else {
+        thumbBtn.textContent = 'Archivo dañado';
+      }
+      const pct = doc && doc.type === 'cbn' ? cbnPercent(doc) : null;
+      card.appendChild(thumbBtn);
+      const info = document.createElement('div');
+      info.className = 'g-info';
+      info.innerHTML = `<div class="g-name" title="${escapeHtml(meta.name)}">${escapeHtml(meta.name || 'Sin nombre')}</div>
+        <div class="g-meta"><span class="badge ${meta.type === 'cbn' ? 'cbn' : ''}">${meta.type === 'cbn' ? 'Color por nº' : 'Dibujo'}</span>
+        <span>${meta.w}×${meta.h}</span>${pct !== null ? `<span>· ${pct}%</span>` : ''}</div>
+        <div class="g-meta">${escapeHtml(formatDate(meta.updated))}</div>`;
+      card.appendChild(info);
+      const actions = document.createElement('div');
+      actions.className = 'g-actions';
+      actions.innerHTML = `
+        <button class="btn" data-a="open" title="Abrir"><svg class="ic"><use href="#i-open"/></svg></button>
+        <button class="btn" data-a="rename" title="Renombrar"><svg class="ic"><use href="#i-edit"/></svg></button>
+        <button class="btn" data-a="share" title="Compartir (JSON)"><svg class="ic"><use href="#i-share"/></svg></button>
+        <button class="btn danger" data-a="delete" title="Eliminar"><svg class="ic"><use href="#i-trash"/></svg></button>`;
+      card.appendChild(actions);
+
+      const open = () => this.openProject(meta.id);
+      thumbBtn.addEventListener('click', open);
+      actions.querySelector('[data-a="open"]').addEventListener('click', open);
+      actions.querySelector('[data-a="rename"]').addEventListener('click', () => this.renameProject(meta));
+      actions.querySelector('[data-a="share"]').addEventListener('click', () => {
+        const raw = Projects.get(meta.id);
+        if (!raw) return;
+        downloadBlob(new Blob([JSON.stringify({ app: 'PixelArte', ...raw, id: null })], { type: 'application/json' }), `${sanitizeFilename(meta.name)}.pixelarte.json`);
+      });
+      actions.querySelector('[data-a="delete"]').addEventListener('click', () => this.deleteProject(meta));
+      grid.appendChild(card);
+    }
+    const kb = Math.round(storageUsage() / 1024);
+    $('#gallery-storage').textContent = `${Projects.list().length} proyecto(s) guardados · ${kb} KB usados en este navegador`;
+  }
+
+  async openProject(id) {
+    const raw = Projects.get(id);
+    if (!raw) { toast('No se encontró el proyecto', 'error'); return; }
+    let doc;
+    try { doc = deserializeAny(raw); } catch (e) { toast('El proyecto está dañado', 'error'); return; }
+    $('#gallery-dialog').close();
+    this.setMode(doc.type);
+    const ok = await this.modes[doc.type].loadDoc(doc);
+    if (ok) toast(`«${doc.name}» abierto`, 'ok');
+  }
+
+  async renameProject(meta) {
+    const dlg = $('#gallery-dialog');
+    dlg.close();
+    const name = await promptDialog('Renombrar proyecto', meta.name, { ok: 'Renombrar' });
+    if (name) {
+      Projects.rename(meta.id, name);
+      for (const m of Object.values(this.modes)) {
+        if (m.doc && m.doc.id === meta.id) { m.doc.name = name; m._updateProjectLabel?.(); m._saveSession(); }
+      }
+    }
+    this.openGallery();
+  }
+
+  async deleteProject(meta) {
+    const dlg = $('#gallery-dialog');
+    dlg.close();
+    const ok = await confirmDialog(`«${meta.name}» se eliminará de la galería. Esta acción no se puede deshacer.`, { title: 'Eliminar proyecto', ok: 'Eliminar', danger: true });
+    if (ok) {
+      Projects.remove(meta.id);
+      for (const m of Object.values(this.modes)) {
+        if (m.doc && m.doc.id === meta.id) { m.doc.id = null; m.dirty = true; m._updateProjectLabel?.(); m._saveSession(); }
+      }
+      toast('Proyecto eliminado');
+    }
+    this.openGallery();
+  }
+
+  /* ---------------- Teclado ---------------- */
+  _bindKeyboard() {
+    window.addEventListener('keydown', (e) => {
+      if ($('#app-dialog').open || $('#gallery-dialog').open) return;
+      if (isTypingTarget(e.target)) return;
+      const mod = e.ctrlKey || e.metaKey;
+      const k = e.key.toLowerCase();
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (!e.repeat) this.mode.viewport.setSpace(true);
+        return;
+      }
+      if (mod && k === 'z' && !e.shiftKey) { e.preventDefault(); this.mode.undo(); return; }
+      if (mod && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); this.mode.redo(); return; }
+      if (mod && k === 's') { e.preventDefault(); this.mode.save(); return; }
+      if (mod && k === 'o') { e.preventDefault(); this.openGallery(); return; }
+      if (mod || e.altKey) return;
+
+      if (k === '+' || k === '=') { this.mode.viewport.zoomAt(1.25); return; }
+      if (k === '-' || k === '_') { this.mode.viewport.zoomAt(0.8); return; }
+      if (k === '0') { this.mode.viewport.fit(); return; }
+      if (this.mode.handleKey(e)) e.preventDefault();
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'Space') {
+        if (!isTypingTarget(e.target)) e.preventDefault();
+        this.draw.viewport.setSpace(false);
+        this.cbn.viewport.setSpace(false);
+      }
+    });
+    window.addEventListener('blur', () => {
+      this.draw.viewport.setSpace(false);
+      this.cbn.viewport.setSpace(false);
+    });
+  }
+
+  showShortcuts() {
+    const rows = [
+      ['Ctrl + Z', 'Deshacer'], ['Ctrl + Y / Ctrl + Mayús + Z', 'Rehacer'], ['Ctrl + S', 'Guardar en la galería'],
+      ['Ctrl + O', 'Abrir galería'], ['Espacio + arrastrar', 'Mover el lienzo'], ['Rueda / pellizcar', 'Zoom'],
+      ['+ / − / 0', 'Acercar / alejar / ajustar'],
+      ['B', 'Pincel / pintar'], ['E', 'Borrador'], ['F', 'Relleno (dibujo)'], ['I o Alt + clic', 'Cuentagotas (dibujo)'],
+      ['H', 'Herramienta mover'], ['G', 'Cuadrícula (dibujo)'], ['X / Y', 'Espejo horizontal / vertical'],
+      ['[ / ]', 'Tamaño del pincel'], ['Clic derecho', 'Borrar'],
+      ['1 – 9, ← / →', 'Elegir color (color por nº)'], ['N', 'Ocultar números'], ['V', 'Plantilla / coloreada'],
+    ];
+    showDialog({
+      title: 'Atajos de teclado',
+      body: `<table class="kbd-table">${rows.map(([a, b]) => `<tr><td>${a.split(' / ').map((x) => x.split(' + ').map((k) => `<kbd>${escapeHtml(k)}</kbd>`).join(' + ')).join(' / ')}</td><td>${escapeHtml(b)}</td></tr>`).join('')}</table>`,
+      actions: [{ label: 'Cerrar', value: true, variant: 'primary', autofocus: true }],
+    });
+  }
+
+  /* ---------------- Ciclo de vida / PWA ---------------- */
+  _bindLifecycle() {
+    // Guardado inmediato al ocultar/cerrar la pestaña: nada se pierde al recargar.
+    const flush = () => { this.draw.flush(); this.cbn.flush(); };
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      this.installPrompt = e;
+      $('#menu-install').hidden = false;
+    });
+    window.addEventListener('appinstalled', () => { $('#menu-install').hidden = true; toast('¡Aplicación instalada!', 'ok'); });
+
+    if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+      navigator.serviceWorker.register('sw.js').catch((err) => console.info('Service worker no registrado:', err && err.message));
+    }
+  }
+
+  async _install() {
+    if (!this.installPrompt) return;
+    this.installPrompt.prompt();
+    await this.installPrompt.userChoice.catch(() => null);
+    this.installPrompt = null;
+    $('#menu-install').hidden = true;
+  }
+}
+
+function cbnPercent(doc) {
+  let total = 0, ok = 0;
+  for (let i = 0; i < doc.target.length; i++) {
+    if (doc.target[i] < 0) continue;
+    total++;
+    if (doc.painted[i] === doc.target[i]) ok++;
+  }
+  return total ? Math.floor((ok / total) * 100) : 0;
+}
+
+window.pixelArte = new App();

@@ -1,0 +1,164 @@
+/**
+ * Persistencia en localStorage.
+ *
+ * Claves:
+ *   pxa:projects          → índice (metadatos) de proyectos de la galería
+ *   pxa:project:<id>      → contenido serializado de cada proyecto
+ *   pxa:session:draw|cbn  → trabajo en curso de cada modo (autoguardado)
+ *   pxa:settings          → preferencias (tema, colores propios, etc.)
+ */
+import { rleEncode, rleDecode, intToHex, hexToInt, uid } from './utils.js';
+
+const P = 'pxa:';
+
+export function loadJSON(key, fallback = null) {
+  try {
+    const raw = localStorage.getItem(P + key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Guarda un valor. Devuelve false si no hay espacio (QuotaExceededError). */
+export function saveJSON(key, value) {
+  try {
+    localStorage.setItem(P + key, JSON.stringify(value));
+    return true;
+  } catch (e) {
+    console.warn('No se pudo guardar', key, e && e.name);
+    return false;
+  }
+}
+
+export function removeKey(key) {
+  try { localStorage.removeItem(P + key); } catch { /* sin acceso */ }
+}
+
+/** Bytes aproximados usados por la app en localStorage. */
+export function storageUsage() {
+  let total = 0;
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(P)) total += (k.length + (localStorage.getItem(k) || '').length) * 2;
+    }
+  } catch { /* nada */ }
+  return total;
+}
+
+/* ------------------------------------------------------------------
+ * Serialización de documentos
+ * ------------------------------------------------------------------ */
+
+/** Dibujo libre: los píxeles se guardan como índices a una paleta + RLE. */
+export function serializeDraw(doc) {
+  const map = new Map();
+  const palette = [];
+  const idx = new Int16Array(doc.pixels.length);
+  for (let i = 0; i < doc.pixels.length; i++) {
+    const c = doc.pixels[i];
+    if (c === 0) { idx[i] = -1; continue; }
+    let k = map.get(c);
+    if (k === undefined) { k = palette.length; map.set(c, k); palette.push(intToHex(c)); }
+    idx[i] = k;
+  }
+  return {
+    v: 1, type: 'draw', id: doc.id || null, name: doc.name || '',
+    width: doc.width, height: doc.height,
+    palette, data: rleEncode(idx),
+  };
+}
+
+export function deserializeDraw(obj) {
+  const w = obj.width | 0, h = obj.height | 0;
+  if (w < 1 || h < 1 || w > 512 || h > 512) throw new Error('Tamaño de lienzo no válido');
+  const pal = (obj.palette || []).map((hx) => hexToInt(hx) || 0);
+  const idx = rleDecode(obj.data, w * h);
+  const pixels = new Uint32Array(w * h);
+  for (let i = 0; i < idx.length; i++) pixels[i] = idx[i] >= 0 ? (pal[idx[i]] || 0) : 0;
+  return { type: 'draw', id: obj.id || null, name: obj.name || '', width: w, height: h, pixels };
+}
+
+/** Color por número: paleta, solución (target) y progreso del usuario (painted). */
+export function serializeCbn(doc) {
+  return {
+    v: 1, type: 'cbn', id: doc.id || null, name: doc.name || '',
+    cols: doc.cols, rows: doc.rows,
+    palette: doc.palette.map(intToHex),
+    target: rleEncode(doc.target),
+    painted: rleEncode(doc.painted),
+  };
+}
+
+export function deserializeCbn(obj) {
+  const cols = obj.cols | 0, rows = obj.rows | 0;
+  if (cols < 1 || rows < 1 || cols > 512 || rows > 512) throw new Error('Tamaño de plantilla no válido');
+  const palette = (obj.palette || []).map((hx) => hexToInt(hx) || 0xff000000);
+  if (!palette.length) throw new Error('La plantilla no tiene colores');
+  const n = cols * rows;
+  const clampIdx = (a) => { for (let i = 0; i < a.length; i++) if (a[i] >= palette.length || a[i] < -1) a[i] = -1; return a; };
+  return {
+    type: 'cbn', id: obj.id || null, name: obj.name || '', cols, rows, palette,
+    target: clampIdx(rleDecode(obj.target, n)),
+    painted: clampIdx(rleDecode(obj.painted, n)),
+  };
+}
+
+export function deserializeAny(obj) {
+  if (!obj || typeof obj !== 'object') throw new Error('Archivo no válido');
+  if (obj.type === 'draw') return deserializeDraw(obj);
+  if (obj.type === 'cbn') return deserializeCbn(obj);
+  throw new Error('Tipo de proyecto desconocido');
+}
+
+/* ------------------------------------------------------------------
+ * Galería de proyectos
+ * ------------------------------------------------------------------ */
+export const Projects = {
+  list() {
+    const arr = loadJSON('projects', []);
+    return Array.isArray(arr) ? arr.sort((a, b) => b.updated - a.updated) : [];
+  },
+
+  get(id) {
+    return loadJSON('project:' + id, null);
+  },
+
+  /**
+   * Guarda (crea o actualiza) un proyecto serializado.
+   * Devuelve el id o null si no hubo espacio.
+   */
+  save(serialized) {
+    const id = serialized.id || uid();
+    const body = { ...serialized, id };
+    if (!saveJSON('project:' + id, body)) return null;
+    const list = this.list().filter((p) => p.id !== id);
+    const now = Date.now();
+    const prev = this.list().find((p) => p.id === id);
+    list.push({
+      id, type: body.type, name: body.name,
+      w: body.width || body.cols, h: body.height || body.rows,
+      created: prev ? prev.created : now, updated: now,
+    });
+    if (!saveJSON('projects', list)) return null;
+    return id;
+  },
+
+  rename(id, name) {
+    const body = this.get(id);
+    if (body) { body.name = name; saveJSON('project:' + id, body); }
+    const list = this.list();
+    const m = list.find((p) => p.id === id);
+    if (m) { m.name = name; saveJSON('projects', list); }
+  },
+
+  remove(id) {
+    removeKey('project:' + id);
+    saveJSON('projects', this.list().filter((p) => p.id !== id));
+  },
+
+  exists(id) {
+    return !!id && this.list().some((p) => p.id === id);
+  },
+};

@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <title>PixelArte · Editor y Color por Número</title>
+  <meta name="claude:search" content="Editor de pixel art y generador de hojas para colorear por números. Dibuja píxel a píxel con paleta, relleno y espejo, o sube una imagen para convertirla en una plantilla numerada con leyenda de colores y pintarla. Interfaz oscura en español, para móvil y escritorio." />
+  <meta name="description" content="Crea pixel art y convierte tus imágenes en hojas de colorear por números. Funciona sin conexión." />
+  <meta name="theme-color" content="#14141c" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="PixelArte" />
+  <link rel="stylesheet" href="css/styles.css" />
+  <script>
+    // Aplica el tema guardado antes de pintar para evitar parpadeos.
+    try {
+      var t = localStorage.getItem('pxa:theme');
+      if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+    } catch (e) {}
+  </script>
+</head>
+<body>
+  <!-- ============ BARRA SUPERIOR ============ -->
+  <header class="topbar">
+    <div class="brand">
+      <img src="icons/icon.svg" alt="" width="28" height="28" />
+      <span class="brand-name">Pixel<b>Arte</b></span>
+    </div>
+
+    <nav class="mode-switch" role="tablist" aria-label="Modo de la aplicación">
+      <button role="tab" data-mode="draw" aria-selected="true">
+        <svg class="ic"><use href="#i-brush"/></svg><span class="long">Dibujo libre</span><span class="short">Dibujo</span>
+      </button>
+      <button role="tab" data-mode="cbn" aria-selected="false">
+        <svg class="ic"><use href="#i-hash"/></svg><span class="long">Color por número</span><span class="short">Números</span>
+      </button>
+    </nav>
+
+    <div class="top-actions">
+      <button class="btn btn-ghost" id="btn-save" title="Guardar en la galería (Ctrl+S)">
+        <svg class="ic"><use href="#i-save"/></svg><span class="lbl">Guardar</span>
+      </button>
+      <div class="menu-wrap">
+        <button class="btn btn-ghost" id="btn-download" aria-haspopup="menu" title="Descargar">
+          <svg class="ic"><use href="#i-download"/></svg><span class="lbl">Descargar</span>
+        </button>
+        <div class="menu menu-right" id="menu-download" role="menu" hidden></div>
+      </div>
+      <button class="btn btn-ghost" id="btn-gallery" title="Galería de proyectos">
+        <svg class="ic"><use href="#i-grid"/></svg><span class="lbl">Galería</span>
+      </button>
+      <div class="menu-wrap">
+        <button class="btn btn-icon" id="btn-more" aria-haspopup="menu" title="Más opciones">
+          <svg class="ic"><use href="#i-more"/></svg>
+        </button>
+        <div class="menu menu-right" id="menu-more" role="menu" hidden>
+          <button role="menuitem" data-action="theme"><svg class="ic"><use href="#i-moon"/></svg><span id="theme-label">Modo claro</span></button>
+          <button role="menuitem" data-action="import-json"><svg class="ic"><use href="#i-upload"/></svg>Importar proyecto (JSON)</button>
+          <button role="menuitem" data-action="export-json"><svg class="ic"><use href="#i-share"/></svg>Compartir proyecto (JSON)</button>
+          <button role="menuitem" data-action="shortcuts"><svg class="ic"><use href="#i-keyboard"/></svg>Atajos de teclado</button>
+          <button role="menuitem" data-action="install" id="menu-install" hidden><svg class="ic"><use href="#i-install"/></svg>Instalar aplicación</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- ============ MODO DIBUJO LIBRE ============ -->
+    <section class="view view-draw" id="view-draw">
+      <aside class="toolbar" aria-label="Herramientas">
+        <div class="tool-group">
+          <button class="tool active" data-tool="pencil" title="Pincel (B)"><svg class="ic"><use href="#i-pencil"/></svg><span>Pincel</span></button>
+          <button class="tool" data-tool="eraser" title="Borrador (E)"><svg class="ic"><use href="#i-eraser"/></svg><span>Borrar</span></button>
+          <button class="tool" data-tool="fill" title="Relleno (F)"><svg class="ic"><use href="#i-bucket"/></svg><span>Relleno</span></button>
+          <button class="tool" data-tool="picker" title="Cuentagotas (I)"><svg class="ic"><use href="#i-picker"/></svg><span>Gotero</span></button>
+          <button class="tool" data-tool="pan" title="Mover lienzo (H o mantener Espacio)"><svg class="ic"><use href="#i-hand"/></svg><span>Mover</span></button>
+        </div>
+        <div class="tool-sep"></div>
+        <div class="tool-group">
+          <button class="tool" id="draw-undo" title="Deshacer (Ctrl+Z)"><svg class="ic"><use href="#i-undo"/></svg><span>Deshacer</span></button>
+          <button class="tool" id="draw-redo" title="Rehacer (Ctrl+Y)"><svg class="ic"><use href="#i-redo"/></svg><span>Rehacer</span></button>
+        </div>
+        <div class="tool-sep"></div>
+        <div class="tool-group">
+          <button class="tool toggle active" id="draw-grid" title="Mostrar/ocultar cuadrícula (G)"><svg class="ic"><use href="#i-gridlines"/></svg><span>Cuadrícula</span></button>
+          <button class="tool toggle" id="draw-mirror-x" title="Espejo horizontal (X)"><svg class="ic"><use href="#i-mirror-x"/></svg><span>Espejo H</span></button>
+          <button class="tool toggle" id="draw-mirror-y" title="Espejo vertical (Y)"><svg class="ic"><use href="#i-mirror-y"/></svg><span>Espejo V</span></button>
+        </div>
+        <div class="tool-sep mobile-only"></div>
+        <button class="tool mobile-only" id="draw-panel-toggle" title="Colores y opciones">
+          <span class="current-swatch" id="draw-current-mobile"></span><span>Colores</span>
+        </button>
+      </aside>
+
+      <div class="stage-wrap">
+        <div class="stage" id="draw-stage"></div>
+        <div class="stage-hud">
+          <span id="draw-coords">—</span>
+          <span id="draw-size">32 × 32</span>
+        </div>
+        <div class="zoom-ctrl">
+          <button class="btn btn-icon" data-zoom="out" title="Alejar (-)"><svg class="ic"><use href="#i-minus"/></svg></button>
+          <span class="zoom-val" id="draw-zoom">100%</span>
+          <button class="btn btn-icon" data-zoom="in" title="Acercar (+)"><svg class="ic"><use href="#i-plus"/></svg></button>
+          <button class="btn btn-icon" data-zoom="fit" title="Ajustar a pantalla (0)"><svg class="ic"><use href="#i-fit"/></svg></button>
+        </div>
+      </div>
+
+      <aside class="side-panel" id="draw-panel" aria-label="Color y lienzo">
+        <div class="sheet-handle mobile-only" id="draw-panel-close"><span></span></div>
+
+        <div class="panel-section">
+          <h3>Color</h3>
+          <div class="color-row">
+            <label class="color-big" title="Abrir selector de color">
+              <input type="color" id="draw-color-input" value="#e8454f" />
+              <span class="current-swatch" id="draw-current"></span>
+            </label>
+            <div class="color-fields">
+              <label class="field-inline"><span>HEX</span><input type="text" id="draw-hex" maxlength="7" spellcheck="false" autocomplete="off" /></label>
+              <div class="rgb-row">
+                <label class="field-inline"><span>R</span><input type="number" min="0" max="255" id="draw-r" /></label>
+                <label class="field-inline"><span>G</span><input type="number" min="0" max="255" id="draw-g" /></label>
+                <label class="field-inline"><span>B</span><input type="number" min="0" max="255" id="draw-b" /></label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-section">
+          <h3>Paleta</h3>
+          <div class="palette" id="draw-palette"></div>
+        </div>
+
+        <div class="panel-section">
+          <h3 class="h-row">Mis colores
+            <span class="h-actions">
+              <button class="btn btn-sm" id="draw-add-color" title="Añadir color actual"><svg class="ic"><use href="#i-plus"/></svg>Añadir</button>
+              <button class="btn btn-sm btn-icon" id="draw-remove-color" title="Quitar el color seleccionado de Mis colores"><svg class="ic"><use href="#i-trash"/></svg></button>
+            </span>
+          </h3>
+          <div class="palette" id="draw-custom-palette"><p class="muted small">Añade colores con el botón «Añadir».</p></div>
+        </div>
+
+        <div class="panel-section">
+          <h3>Tamaño del pincel</h3>
+          <div class="segmented" id="draw-brush">
+            <button data-size="1" class="active">1</button>
+            <button data-size="2">2</button>
+            <button data-size="3">3</button>
+            <button data-size="4">4</button>
+            <button data-size="6">6</button>
+          </div>
+        </div>
+
+        <div class="panel-section">
+          <h3>Lienzo</h3>
+          <div class="btn-col">
+            <button class="btn" id="draw-new"><svg class="ic"><use href="#i-file"/></svg>Nuevo lienzo…</button>
+            <button class="btn" id="draw-import"><svg class="ic"><use href="#i-image"/></svg>Importar PNG…</button>
+            <button class="btn btn-danger-ghost" id="draw-clear"><svg class="ic"><use href="#i-trash"/></svg>Limpiar lienzo</button>
+          </div>
+          <input type="file" id="draw-import-file" accept="image/png,image/gif,image/webp,image/jpeg" hidden />
+          <p class="muted small" id="draw-project-name"></p>
+        </div>
+      </aside>
+      <div class="sheet-backdrop" id="draw-backdrop"></div>
+    </section>
+
+    <!-- ============ MODO COLOR POR NÚMERO ============ -->
+    <section class="view view-cbn" id="view-cbn" hidden>
+      <!-- Configuración: subir imagen -->
+      <div class="cbn-setup" id="cbn-setup">
+        <div class="setup-card">
+          <h2>Crea tu hoja de <span class="grad">color por número</span></h2>
+          <p class="muted">Sube una imagen y la convertiremos en una plantilla pixel art numerada, lista para colorear aquí o imprimir.</p>
+
+          <label class="dropzone" id="cbn-drop">
+            <input type="file" id="cbn-file" accept="image/jpeg,image/png,image/webp,image/gif" hidden />
+            <div class="dz-empty" id="cbn-dz-empty">
+              <svg class="ic ic-xl"><use href="#i-upload"/></svg>
+              <strong>Toca para elegir una imagen</strong>
+              <span class="muted small">o arrástrala aquí · JPG, PNG, WEBP</span>
+            </div>
+            <div class="dz-preview" id="cbn-dz-preview" hidden>
+              <div class="pv"><span class="pv-label">Original</span><img id="cbn-original" alt="Imagen original" /></div>
+              <div class="pv"><span class="pv-label">Resultado</span><canvas id="cbn-preview"></canvas></div>
+            </div>
+          </label>
+
+          <div class="setup-grid">
+            <label class="field">
+              <span>Tamaño del grid (ancho en celdas)</span>
+              <select id="cbn-grid">
+                <option value="16">16</option>
+                <option value="24">24</option>
+                <option value="32" selected>32</option>
+                <option value="40">40</option>
+                <option value="48">48</option>
+                <option value="64">64</option>
+                <option value="80">80</option>
+                <option value="96">96</option>
+                <option value="128">128</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Número máximo de colores</span>
+              <select id="cbn-colors">
+                <option value="6">6</option>
+                <option value="8">8</option>
+                <option value="12" selected>12</option>
+                <option value="16">16</option>
+                <option value="20">20</option>
+                <option value="24">24</option>
+                <option value="32">32</option>
+              </select>
+            </label>
+          </div>
+          <label class="check"><input type="checkbox" id="cbn-denoise" checked /> <span>Reducir ruido (elimina píxeles sueltos para que sea más fácil colorear)</span></label>
+          <p class="muted small" id="cbn-setup-info">&nbsp;</p>
+          <div class="setup-actions">
+            <button class="btn btn-ghost" id="cbn-back" hidden>Volver a mi hoja</button>
+            <button class="btn btn-primary btn-lg" id="cbn-create" disabled><svg class="ic"><use href="#i-sparkle"/></svg>Crear plantilla</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Área de trabajo -->
+      <div class="cbn-work" id="cbn-work" hidden>
+        <div class="cbn-bar">
+          <div class="segmented" id="cbn-view">
+            <button data-view="template" class="active">Plantilla</button>
+            <button data-view="colored">Coloreada</button>
+          </div>
+          <div class="cbn-tools">
+            <button class="tool active" data-cbn-tool="paint" title="Pintar (B)"><svg class="ic"><use href="#i-brush"/></svg><span>Pintar</span></button>
+            <button class="tool" data-cbn-tool="erase" title="Borrar (E)"><svg class="ic"><use href="#i-eraser"/></svg><span>Borrar</span></button>
+            <button class="tool" data-cbn-tool="pan" title="Mover (H o Espacio)"><svg class="ic"><use href="#i-hand"/></svg><span>Mover</span></button>
+            <span class="tool-sep v"></span>
+            <button class="tool" id="cbn-undo" title="Deshacer (Ctrl+Z)"><svg class="ic"><use href="#i-undo"/></svg><span>Deshacer</span></button>
+            <button class="tool" id="cbn-redo" title="Rehacer (Ctrl+Y)"><svg class="ic"><use href="#i-redo"/></svg><span>Rehacer</span></button>
+            <span class="tool-sep v"></span>
+            <button class="tool" id="cbn-fill-all" title="Rellenar todas las celdas del número seleccionado"><svg class="ic"><use href="#i-bucket"/></svg><span>Rellenar nº</span></button>
+            <button class="tool toggle" id="cbn-hide-numbers" title="Ocultar números (N)"><svg class="ic"><use href="#i-hash-off"/></svg><span>Ocultar nº</span></button>
+            <button class="tool toggle active" id="cbn-highlight" title="Resaltar celdas del número seleccionado"><svg class="ic"><use href="#i-target"/></svg><span>Resaltar</span></button>
+            <button class="tool toggle active" id="cbn-strict" title="Solo permite pintar la celda con el número correcto"><svg class="ic"><use href="#i-lock"/></svg><span>Solo correctas</span></button>
+            <span class="tool-sep v"></span>
+            <button class="tool" id="cbn-new" title="Nueva imagen"><svg class="ic"><use href="#i-image"/></svg><span>Nueva</span></button>
+            <button class="tool" id="cbn-reset" title="Borrar todo mi progreso"><svg class="ic"><use href="#i-reset"/></svg><span>Reiniciar</span></button>
+          </div>
+          <div class="progress" title="Celdas coloreadas correctamente">
+            <div class="progress-bar"><span id="cbn-progress-fill"></span></div>
+            <span class="progress-val cbn-pct" id="cbn-progress-val">0%</span>
+          </div>
+        </div>
+
+        <div class="stage-wrap">
+          <div class="stage stage-paper" id="cbn-stage"></div>
+          <div class="progress-pill mobile-only"><span class="cbn-pct">0%</span> completado</div>
+          <div class="stage-hint" id="cbn-zoom-hint" hidden>Acerca el zoom para ver los números</div>
+          <div class="zoom-ctrl">
+            <button class="btn btn-icon" data-zoom="out" title="Alejar (-)"><svg class="ic"><use href="#i-minus"/></svg></button>
+            <span class="zoom-val" id="cbn-zoom">100%</span>
+            <button class="btn btn-icon" data-zoom="in" title="Acercar (+)"><svg class="ic"><use href="#i-plus"/></svg></button>
+            <button class="btn btn-icon" data-zoom="fit" title="Ajustar a pantalla (0)"><svg class="ic"><use href="#i-fit"/></svg></button>
+          </div>
+        </div>
+
+        <footer class="legend-bar" aria-label="Leyenda de colores">
+          <div class="legend" id="cbn-legend" role="listbox"></div>
+        </footer>
+      </div>
+    </section>
+  </main>
+
+  <!-- Diálogo genérico -->
+  <dialog id="app-dialog" class="dialog">
+    <form method="dialog" class="dialog-inner">
+      <h2 class="dialog-title" id="dialog-title"></h2>
+      <div class="dialog-body" id="dialog-body"></div>
+      <div class="dialog-actions" id="dialog-actions"></div>
+    </form>
+  </dialog>
+
+  <!-- Galería -->
+  <dialog id="gallery-dialog" class="dialog dialog-wide">
+    <div class="dialog-inner">
+      <div class="gallery-head">
+        <h2 class="dialog-title">Galería</h2>
+        <div class="segmented" id="gallery-filter">
+          <button data-filter="all" class="active">Todos</button>
+          <button data-filter="draw">Dibujos</button>
+          <button data-filter="cbn">Color por nº</button>
+        </div>
+        <button class="btn btn-icon" id="gallery-close" title="Cerrar"><svg class="ic"><use href="#i-close"/></svg></button>
+      </div>
+      <div class="gallery-grid" id="gallery-grid"></div>
+      <p class="muted small" id="gallery-storage"></p>
+    </div>
+  </dialog>
+
+  <input type="file" id="json-import-file" accept=".json,application/json" hidden />
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <!-- ============ ICONOS SVG ============ -->
+  <svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+    <symbol id="i-brush" viewBox="0 0 24 24"><path d="M9.06 11.9l8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08"/><path d="M7.07 14.94c-1.66 0-3 1.35-3 3.02 0 1.33-2.5 1.52-2 2.02 1.08 1.1 2.49 2.02 4 2.02 2.2 0 4-1.8 4-4.04a3.01 3.01 0 0 0-3-3.02z"/></symbol>
+    <symbol id="i-hash" viewBox="0 0 24 24"><path d="M4 9h16M4 15h16M10 3L8 21M16 3l-2 18"/></symbol>
+    <symbol id="i-hash-off" viewBox="0 0 24 24"><path d="M4 9h5M15 9h5M4 15h11M10 3l-.6 5.5M16 3l-2 18M8.6 12.5L8 21M3 3l18 18"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="12" cy="19" r="1.2"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.59 13.51l6.83 3.98M15.41 6.51l-6.82 3.98"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol>
+    <symbol id="i-install" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 7v7M9 11l3 3 3-3M10 18h4"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></symbol>
+    <symbol id="i-eraser" viewBox="0 0 24 24"><path d="M7 21l-4.3-4.3a1 1 0 0 1 0-1.4l10-10a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L11 21M22 21H7M5 11l9 9"/></symbol>
+    <symbol id="i-bucket" viewBox="0 0 24 24"><path d="M19 11l-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2a2 2 0 0 0 2.8 0L19 11z"/><path d="M5 2l5 5M2 13h15M22 20a2 2 0 1 1-4 0c0-1.6 2-4 2-4s2 2.4 2 4z"/></symbol>
+    <symbol id="i-picker" viewBox="0 0 24 24"><path d="M2 22l1-1h3l9-9M3 21v-3l9-9"/><path d="M15 6l3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3L15 6"/></symbol>
+    <symbol id="i-hand" viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-4 0M14 10V4a2 2 0 0 0-4 0v2M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></symbol>
+    <symbol id="i-redo" viewBox="0 0 24 24"><path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7"/></symbol>
+    <symbol id="i-gridlines" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></symbol>
+    <symbol id="i-mirror-x" viewBox="0 0 24 24"><path d="M12 3v18" stroke-dasharray="2 2"/><path d="M8 7L3 12l5 5V7zM16 7l5 5-5 5V7z"/></symbol>
+    <symbol id="i-mirror-y" viewBox="0 0 24 24"><path d="M3 12h18" stroke-dasharray="2 2"/><path d="M7 8l5-5 5 5H7zM7 16l5 5 5-5H7z"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-fit" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M12 18v-6M9 15h6"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></symbol>
+    <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/><path d="M19 3v4M21 5h-4"/></symbol>
+    <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+    <symbol id="i-reset" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
+    <symbol id="i-open" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14L21 3"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></symbol>
+  </svg>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
