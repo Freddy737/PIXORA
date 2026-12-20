@@ -63,7 +63,7 @@ export function uid() {
 }
 
 export function sanitizeFilename(name) {
-  return (name || 'pixelarte').trim().replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, '_').slice(0, 60) || 'pixelarte';
+  return (name || 'pixora').trim().replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, '_').slice(0, 60) || 'pixora';
 }
 
 export function downloadBlob(blob, filename) {

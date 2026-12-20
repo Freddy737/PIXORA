@@ -1,5 +1,5 @@
 /**
- * PixelArte — punto de entrada.
+ * PIXORA — punto de entrada.
  * Gestiona: cambio de modo, barra superior, galería, tema, atajos de
  * teclado, importación/exportación JSON y registro de la PWA.
  */
@@ -118,9 +118,9 @@ class App {
   exportJSON() {
     const data = this.mode.serialize();
     if (!data) { toast('No hay ningún proyecto que exportar'); return; }
-    const out = { app: 'PixelArte', ...data, exported: new Date().toISOString() };
+    const out = { app: 'PIXORA', ...data, exported: new Date().toISOString() };
     const blob = new Blob([JSON.stringify(out)], { type: 'application/json' });
-    downloadBlob(blob, `${sanitizeFilename(data.name || (data.type === 'cbn' ? 'color-por-numero' : 'pixel-art'))}.pixelarte.json`);
+    downloadBlob(blob, `${sanitizeFilename(data.name || (data.type === 'cbn' ? 'color-por-numero' : 'pixel-art'))}.pixora.json`);
     toast('Proyecto exportado. Compártelo y ábrelo con «Importar proyecto».', 'ok', 3500);
   }
 
@@ -209,7 +209,7 @@ class App {
       actions.querySelector('[data-a="share"]').addEventListener('click', () => {
         const raw = Projects.get(meta.id);
         if (!raw) return;
-        downloadBlob(new Blob([JSON.stringify({ app: 'PixelArte', ...raw, id: null })], { type: 'application/json' }), `${sanitizeFilename(meta.name)}.pixelarte.json`);
+        downloadBlob(new Blob([JSON.stringify({ app: 'PIXORA', ...raw, id: null })], { type: 'application/json' }), `${sanitizeFilename(meta.name)}.pixora.json`);
       });
       actions.querySelector('[data-a="delete"]').addEventListener('click', () => this.deleteProject(meta));
       grid.appendChild(card);

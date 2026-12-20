@@ -1,4 +1,4 @@
-# PixelArte · Editor de pixel art y Color por Número
+# PIXORA · Editor de pixel art y Color por Número
 
 Aplicación web progresiva (PWA) para crear pixel art y convertir cualquier imagen
 en una hoja de **colorear por números** estilo pixel art. Funciona en móvil,
@@ -16,14 +16,14 @@ abriendo `index.html` con doble clic). Elige una opción:
 
 **Con Node.js**
 ```bash
-cd pixelarte
+cd pixora
 npx serve .
 # abre la dirección que aparece, p. ej. http://localhost:3000
 ```
 
 **Con Python 3**
 ```bash
-cd pixelarte
+cd pixora
 python3 -m http.server 8080
 # abre http://localhost:8080
 ```
@@ -71,7 +71,7 @@ de la propia app.
 ### General
 - Galería local con miniaturas: abrir, renombrar, compartir (JSON) y eliminar.
 - Autoguardado continuo: al recargar o cerrar el navegador no se pierde nada.
-- Compartir proyectos como archivo `.pixelarte.json` e importarlos.
+- Compartir proyectos como archivo `.pixora.json` e importarlos.
 - Tema oscuro por defecto y tema claro (menú ⋮).
 - Funciona sin conexión gracias al service worker.
 
@@ -95,7 +95,7 @@ de la propia app.
 ## Estructura del código
 
 ```
-pixelarte/
+pixora/
 ├── index.html            Interfaz (barra superior, modos, diálogos, iconos SVG)
 ├── manifest.webmanifest  Manifiesto PWA
 ├── sw.js                 Service worker (modo sin conexión)

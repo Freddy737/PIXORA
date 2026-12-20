@@ -1,9 +1,9 @@
 /**
- * Service worker de PixelArte: permite usar la app sin conexión.
+ * Service worker de PIXORA: permite usar la app sin conexión.
  * Estrategia: precache del "app shell" + stale-while-revalidate para
  * peticiones del mismo origen. Cambia VERSION al publicar cambios.
  */
-const VERSION = 'pixelarte-v1.0.0';
+const VERSION = 'pixora-v1.1.0';
 const SHELL = [
   './',
   './index.html',
