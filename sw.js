@@ -1,9 +1,8 @@
 /**
  * Service worker de PIXORA: permite usar la app sin conexión.
- * Estrategia: precache del "app shell" + stale-while-revalidate para
- * peticiones del mismo origen. Cambia VERSION al publicar cambios.
+ * Estrategia: precache del "app shell" + red primero (caché si no hay conexión). Cambia VERSION al publicar cambios.
  */
-const VERSION = 'pixora-v1.2.0';
+const VERSION = 'pixora-v1.3.0';
 const SHELL = [
   './',
   './index.html',
@@ -41,24 +40,24 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
+  // Red primero: con conexión siempre se usa la versión más reciente de todos
+  // los archivos a la vez (evita mezclar HTML nuevo con JS viejo). Sin
+  // conexión se usa la copia guardada.
   event.respondWith(
-    caches.open(VERSION).then(async (cache) => {
-      const cached = await cache.match(req, { ignoreSearch: true });
-      const network = fetch(req)
-        .then((res) => {
-          if (res && res.ok) cache.put(req, res.clone());
-          return res;
-        })
-        .catch(() => null);
-      if (cached) {
-        event.waitUntil(network);
-        return cached;
-      }
-      const res = await network;
-      if (res) return res;
-      // Navegación sin conexión → devolvemos la app
-      if (req.mode === 'navigate') return (await cache.match('./index.html')) || Response.error();
-      return Response.error();
-    })
+    fetch(req, { cache: 'no-cache' })
+      .then((res) => {
+        if (res && res.ok) {
+          const copy = res.clone();
+          event.waitUntil(caches.open(VERSION).then((c) => c.put(req, copy)));
+        }
+        return res;
+      })
+      .catch(async () => {
+        const cache = await caches.open(VERSION);
+        const cached = await cache.match(req, { ignoreSearch: true });
+        if (cached) return cached;
+        if (req.mode === 'navigate') return (await cache.match('./index.html')) || Response.error();
+        return Response.error();
+      })
   );
 });

@@ -367,6 +367,15 @@ class App {
 
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
       navigator.serviceWorker.register('sw.js').catch((err) => console.info('Service worker no registrado:', err && err.message));
+      // Cuando se instala una versión nueva, recargamos una vez para usarla completa.
+      const hadController = !!navigator.serviceWorker.controller;
+      let reloaded = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!hadController || reloaded) return;
+        reloaded = true;
+        this.draw.flush(); this.cbn.flush();
+        location.reload();
+      });
     }
   }
 
