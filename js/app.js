@@ -8,7 +8,7 @@ import { CbnMode } from './cbnMode.js';
 import { Projects, deserializeAny, loadJSON, saveJSON, storageUsage, initStorage } from './storage.js';
 import { toast, setupMenu, showDialog, confirmDialog, promptDialog, escapeHtml } from './ui.js';
 import { thumbnailCanvas } from './exporter.js';
-import { downloadBlob, sanitizeFilename, formatDate, isTypingTarget } from './utils.js';
+import { downloadBlob, sanitizeFilename, formatDate, isTypingTarget, isNativeApp } from './utils.js';
 
 const $ = (s) => document.querySelector(s);
 
@@ -374,7 +374,9 @@ class App {
     });
     window.addEventListener('appinstalled', () => { $('#menu-install').hidden = true; toast('¡Aplicación instalada!', 'ok'); });
 
-    if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    window.addEventListener('pixora:native-error', (e) => toast(e.detail, 'error'));
+    if (isNativeApp()) document.documentElement.classList.add('native-app');
+    if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol) && !isNativeApp()) {
       navigator.serviceWorker.register('sw.js').catch((err) => console.info('Service worker no registrado:', err && err.message));
       // Cuando se instala una versión nueva, recargamos una vez para usarla completa.
       const hadController = !!navigator.serviceWorker.controller;

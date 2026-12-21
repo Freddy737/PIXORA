@@ -66,7 +66,42 @@ export function sanitizeFilename(name) {
   return (name || 'pixora').trim().replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, '_').slice(0, 60) || 'pixora';
 }
 
+/** true cuando PIXORA corre como app nativa (Capacitor, versión de Google Play). */
+export function isNativeApp() {
+  const C = window.Capacitor;
+  return !!(C && typeof C.isNativePlatform === 'function' && C.isNativePlatform());
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(',')[1] || '');
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(blob);
+  });
+}
+
+/**
+ * En la app nativa el WebView de Android no descarga enlaces <a download>,
+ * así que se guarda el archivo en la caché y se abre el menú «Compartir»
+ * (desde ahí el usuario elige Guardar en Archivos, Drive, WhatsApp, etc.).
+ */
+async function shareNative(blob, filename) {
+  const { Filesystem, Share } = window.Capacitor.Plugins;
+  const data = await blobToBase64(blob);
+  const res = await Filesystem.writeFile({ path: filename, data, directory: 'CACHE' });
+  await Share.share({ title: filename, files: [res.uri], dialogTitle: 'Guardar o compartir' });
+}
+
 export function downloadBlob(blob, filename) {
+  if (isNativeApp()) {
+    shareNative(blob, filename).catch((err) => {
+      if (err && /cancel/i.test(String(err.message || err))) return;
+      console.warn('No se pudo compartir el archivo:', err);
+      window.dispatchEvent(new CustomEvent('pixora:native-error', { detail: 'No se pudo guardar el archivo' }));
+    });
+    return;
+  }
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

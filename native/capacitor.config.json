@@ -1,0 +1,9 @@
+{
+  "appId": "io.github.freddy737.pixora",
+  "appName": "PIXORA",
+  "webDir": "www",
+  "android": {
+    "backgroundColor": "#161428",
+    "allowMixedContent": false
+  }
+}

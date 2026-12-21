@@ -1,0 +1,91 @@
+# Compila PIXORA para Android (Google Play) con Capacitor.
+# - Siempre genera un APK de prueba (debug) que se puede instalar en cualquier Android.
+# - Si existen los secretos de firma, genera además el .aab firmado para subir a Google Play.
+#   Secretos: PIXORA_KEYSTORE_BASE64, PIXORA_KEYSTORE_PASSWORD, PIXORA_KEY_ALIAS, PIXORA_KEY_PASSWORD
+name: Android
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'index.html'
+      - 'css/**'
+      - 'js/**'
+      - 'icons/**'
+      - 'manifest.webmanifest'
+      - 'native/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: native
+    env:
+      PIXORA_VERSION_CODE: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: native/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Versión
+        run: |
+          V=$(grep -o "pixora-v[0-9.]*" ../sw.js | head -1 | sed 's/pixora-v//')
+          echo "PIXORA_VERSION_NAME=$V" >> "$GITHUB_ENV"
+          echo "Versión $V (código ${{ github.run_number }})"
+
+      - name: Instalar dependencias y copiar la app web
+        run: |
+          npm ci
+          npm run sync
+
+      - name: APK de prueba (debug)
+        working-directory: native/android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Preparar llave de firma
+        id: firma
+        env:
+          KS: ${{ secrets.PIXORA_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > "$RUNNER_TEMP/upload.keystore"
+            echo "PIXORA_KEYSTORE=$RUNNER_TEMP/upload.keystore" >> "$GITHUB_ENV"
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Sin secretos de firma: solo se genera el APK de prueba."
+          fi
+
+      - name: Paquete para Google Play (.aab firmado)
+        if: steps.firma.outputs.ok == 'true'
+        working-directory: native/android
+        env:
+          PIXORA_KEYSTORE_PASSWORD: ${{ secrets.PIXORA_KEYSTORE_PASSWORD }}
+          PIXORA_KEY_ALIAS: ${{ secrets.PIXORA_KEY_ALIAS }}
+          PIXORA_KEY_PASSWORD: ${{ secrets.PIXORA_KEY_PASSWORD }}
+        run: ./gradlew --no-daemon bundleRelease
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pixora-apk-prueba-${{ env.PIXORA_VERSION_NAME }}-${{ github.run_number }}
+          path: native/android/app/build/outputs/apk/debug/*.apk
+
+      - uses: actions/upload-artifact@v4
+        if: steps.firma.outputs.ok == 'true'
+        with:
+          name: pixora-google-play-${{ env.PIXORA_VERSION_NAME }}-${{ github.run_number }}
+          path: native/android/app/build/outputs/bundle/release/*.aab
