@@ -140,7 +140,7 @@ PIXORA graba cada trazo automáticamente (en Dibujo libre y en Color por número
 - **Duración por fotograma**: cada fotograma puede durar distinto (también en el GIF exportado).
 - Lienzos de hasta 512×512.
 
-## Herramientas pro (v1.9)
+## Herramientas pro (v1.9.0)
 - **Almacenamiento grande (IndexedDB)**: los proyectos ya no dependen del límite de ~5 MB de localStorage; los datos antiguos se migran solos. Archivos **.pixora** para guardar y abrir proyectos completos (capas, etiquetas y audio incluidos).
 - **Pixel perfect** y **presión del lápiz** (Apple Pencil / stylus) en el pincel.
 - **Opacidad por capa** y **etiquetas** en la línea de tiempo (p. ej. «caminar», «saltar»), con reproducción y exportación por etiqueta.
