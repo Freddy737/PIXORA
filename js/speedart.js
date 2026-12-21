@@ -106,7 +106,7 @@ export function openSpeedArt(src) {
 }
 
 /** Formato de video que el navegador sabe grabar (MP4 en iPhone/Safari). */
-function pickMime() {
+export function pickMime() {
   if (typeof MediaRecorder === 'undefined' || !HTMLCanvasElement.prototype.captureStream) return '';
   const list = ['video/mp4;codecs=avc1.42E01E', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
   return list.find((m) => { try { return MediaRecorder.isTypeSupported(m); } catch { return false; } }) || '';

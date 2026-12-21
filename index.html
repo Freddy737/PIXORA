@@ -58,8 +58,8 @@
         </button>
         <div class="menu menu-right" id="menu-more" role="menu" hidden>
           <button role="menuitem" data-action="theme"><svg class="ic"><use href="#i-moon"/></svg><span id="theme-label">Modo claro</span></button>
-          <button role="menuitem" data-action="import-json"><svg class="ic"><use href="#i-upload"/></svg>Importar proyecto (JSON)</button>
-          <button role="menuitem" data-action="export-json"><svg class="ic"><use href="#i-share"/></svg>Compartir proyecto (JSON)</button>
+          <button role="menuitem" data-action="import-json"><svg class="ic"><use href="#i-upload"/></svg>Abrir archivo .pixora</button>
+          <button role="menuitem" data-action="export-json"><svg class="ic"><use href="#i-share"/></svg>Guardar como archivo .pixora</button>
           <button role="menuitem" data-action="shortcuts"><svg class="ic"><use href="#i-keyboard"/></svg>Atajos de teclado</button>
           <button role="menuitem" data-action="install" id="menu-install" hidden><svg class="ic"><use href="#i-install"/></svg>Instalar aplicación</button>
         </div>
@@ -105,6 +105,8 @@
         <div class="tool-group">
           <button class="tool active" data-tool="pencil" title="Pincel (B)"><svg class="ic"><use href="#i-pencil"/></svg><span>Pincel</span></button>
           <button class="tool" data-tool="eraser" title="Borrador (E)"><svg class="ic"><use href="#i-eraser"/></svg><span>Borrar</span></button>
+          <button class="tool" data-tool="dither" title="Tramado: pinta en patrón de ajedrez (T)"><svg class="ic"><use href="#i-dither"/></svg><span>Tramado</span></button>
+          <button class="tool" data-tool="shade" title="Sombreado: oscurece o aclara lo pintado (S · clic derecho invierte)"><svg class="ic"><use href="#i-shade"/></svg><span>Sombra</span></button>
           <button class="tool" data-tool="fill" title="Relleno (F)"><svg class="ic"><use href="#i-bucket"/></svg><span>Relleno</span></button>
           <button class="tool" data-tool="picker" title="Cuentagotas (I)"><svg class="ic"><use href="#i-picker"/></svg><span>Gotero</span></button>
           <button class="tool" data-tool="pan" title="Desplazar la vista (H o mantener Espacio)"><svg class="ic"><use href="#i-hand"/></svg><span>Mano</span></button>
@@ -182,6 +184,7 @@
               <option value="750">750 ms</option><option value="1000">1 s</option><option value="1500">1,5 s</option><option value="2000">2 s</option>
             </select>
           </label>
+          <button class="btn btn-icon" id="tl-tags" title="Etiquetas de animación"><svg class="ic"><use href="#i-tag"/></svg></button>
           <button class="btn btn-sm tl-layer" id="tl-layer" title="Capa activa (toca para ver las capas)"><svg class="ic"><use href="#i-layers"/></svg><span id="tl-layer-name">Capa 1</span></button>
         </div>
         <div class="tl-frames" id="tl-frames"></div>
@@ -213,6 +216,23 @@
             <button class="btn btn-sm" id="layer-merge" title="Combinar con la capa de abajo"><svg class="ic"><use href="#i-merge"/></svg>Combinar</button>
             <button class="btn btn-sm btn-icon" id="layer-rename" title="Renombrar capa"><svg class="ic"><use href="#i-edit"/></svg></button>
           </div>
+          <label class="range-row" title="Opacidad de la capa activa">
+            <span>Opacidad</span>
+            <input type="range" id="layer-opacity" min="0" max="100" step="1" value="100" />
+            <b id="layer-opacity-val">100%</b>
+          </label>
+        </div>
+
+        <div class="panel-section" id="audio-section">
+          <h3 class="h-row">Audio
+            <span class="h-actions">
+              <button class="btn btn-sm" id="audio-add" title="Añadir música, voces o efectos"><svg class="ic"><use href="#i-music"/></svg>Añadir</button>
+              <button class="btn btn-sm btn-icon" id="audio-remove" title="Quitar audio"><svg class="ic"><use href="#i-trash"/></svg></button>
+            </span>
+          </h3>
+          <p class="small muted" id="audio-name">Sin audio.</p>
+          <label class="check"><input type="checkbox" id="audio-mute" /> <span>Silenciar al reproducir</span></label>
+          <input type="file" id="audio-file" accept="audio/*" hidden />
         </div>
 
         <div class="panel-section">
@@ -246,6 +266,12 @@
             </span>
           </h3>
           <div class="palette" id="draw-custom-palette"><p class="muted small">Añade colores con el botón «Añadir».</p></div>
+          <div class="pal-actions">
+            <button class="btn btn-sm" id="pal-import" title="Importar paleta .hex, .gpl, .pal, .txt o imagen"><svg class="ic"><use href="#i-upload"/></svg>Importar</button>
+            <button class="btn btn-sm" id="pal-export" title="Exportar Mis colores como .hex"><svg class="ic"><use href="#i-download"/></svg>Exportar</button>
+            <button class="btn btn-sm" id="pal-from-doc" title="Añadir los colores usados en el dibujo"><svg class="ic"><use href="#i-picker"/></svg>Del dibujo</button>
+          </div>
+          <input type="file" id="pal-file" hidden />
         </div>
 
         <div class="panel-section">
@@ -257,6 +283,14 @@
             <button data-size="4">4</button>
             <button data-size="6">6</button>
           </div>
+          <label class="check"><input type="checkbox" id="draw-pixel-perfect" checked /> <span>Pixel perfect (líneas limpias, sin esquinas dobles)</span></label>
+          <label class="check"><input type="checkbox" id="draw-pressure" checked /> <span>Presión del lápiz cambia el grosor</span></label>
+          <div class="shade-row"><span class="small muted">Sombreado</span>
+            <div class="segmented" id="draw-shade-dir">
+              <button data-dir="-1" class="active">Oscurecer</button>
+              <button data-dir="1">Aclarar</button>
+            </div>
+          </div>
         </div>
 
         <div class="panel-section">
@@ -264,6 +298,7 @@
           <div class="btn-col">
             <button class="btn" id="draw-new"><svg class="ic"><use href="#i-file"/></svg>Nuevo lienzo…</button>
             <button class="btn" id="draw-import"><svg class="ic"><use href="#i-image"/></svg>Importar PNG…</button>
+            <button class="btn" id="draw-replace-color"><svg class="ic"><use href="#i-bucket"/></svg>Reemplazar color…</button>
             <button class="btn btn-danger-ghost" id="draw-clear"><svg class="ic"><use href="#i-trash"/></svg>Limpiar lienzo</button>
           </div>
           <input type="file" id="draw-import-file" accept="image/png,image/gif,image/webp,image/jpeg" hidden />
@@ -414,7 +449,7 @@
     </div>
   </dialog>
 
-  <input type="file" id="json-import-file" accept=".json,application/json" hidden />
+  <input type="file" id="json-import-file" hidden />
   <div class="toasts" id="toasts" aria-live="polite"></div>
 
   <!-- ============ ICONOS SVG ============ -->
@@ -457,6 +492,10 @@
     <symbol id="i-open" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14L21 3"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z" fill="currentColor"/></symbol>
     <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4" height="15" rx="1" fill="currentColor"/><rect x="14" y="4.5" width="4" height="15" rx="1" fill="currentColor"/></symbol>
+    <symbol id="i-dither" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 4h4v4H4zM12 4h4v4h-4zM8 8h4v4H8zM16 8h4v4h-4zM4 12h4v4H4zM12 12h4v4h-4zM8 16h4v4H8zM16 16h4v4h-4z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-shade" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></symbol>
+    <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/></symbol>
+    <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></symbol>
     <symbol id="i-select" viewBox="0 0 24 24"><path d="M4 7V5a1 1 0 0 1 1-1h2M11 4h2M17 4h2a1 1 0 0 1 1 1v2M20 11v2M20 17v2a1 1 0 0 1-1 1h-2M13 20h-2M7 20H5a1 1 0 0 1-1-1v-2M4 13v-2"/></symbol>
     <symbol id="i-move" viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/></symbol>
     <symbol id="i-line" viewBox="0 0 24 24"><path d="M5 19L19 5"/><circle cx="5" cy="19" r="1.6" fill="currentColor"/><circle cx="19" cy="5" r="1.6" fill="currentColor"/></symbol>

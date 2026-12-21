@@ -5,17 +5,17 @@ import { PixelViewport, makeCheckerPattern } from './viewport.js';
 import { History } from './history.js';
 import { DEFAULT_PALETTE } from './palettes.js';
 import {
-  clamp, hexToInt, intToHex, intToRgb, rgbToInt, bresenham, debounce, makeCanvas,
-  pixelsToImageData, loadImageFromFile, sanitizeFilename, canvasToBlob, downloadBlob,
+  clamp, hexToInt, intToHex, intToRgb, rgbToInt, bresenham, debounce, makeCanvas, shadeColor,
+  pixelsToImageData, loadImageFromFile, sanitizeFilename, canvasToBlob, downloadBlob, uid,
 } from './utils.js';
 import { loadJSON, saveJSON, serializeDraw, deserializeDraw, Projects } from './storage.js';
-import { showDialog, confirmDialog, promptDialog, toast } from './ui.js';
+import { showDialog, closeDialog, confirmDialog, promptDialog, toast } from './ui.js';
 import { pixelsToCanvas } from './exporter.js';
 import { pixelate } from './imageProcessing.js';
 import { encodeGIF, spriteSheetCanvas, playSequence } from './animation.js';
 import { TimelapseRecorder, emptyTimelapse } from './timelapse.js';
-import { openSpeedArt } from './speedart.js';
-import { compositeInto, compositePixel, ensureLayers } from './layers.js';
+import { openSpeedArt, pickMime } from './speedart.js';
+import { compositeInto, compositePixel, ensureLayers, TAG_COLORS } from './layers.js';
 
 const $ = (s) => document.querySelector(s);
 const MAX_SIZE = 512;
@@ -32,6 +32,12 @@ export class DrawMode {
     this.mirrorX = false;
     this.mirrorY = false;
     this.showGrid = true;
+    this.pixelPerfect = true;
+    this.pressure = true;
+    this.shadeDir = -1;      // -1 oscurecer, +1 aclarar
+    this.playTag = -1;       // etiqueta que se reproduce (-1 = todo)
+    this.audio = null;       // pista de audio {id, name, data, el}
+    this.audioMuted = false;
     this.history = new History(100);
     this.customColors = (loadJSON('customColors', []) || []).filter((h) => hexToInt(h) !== null);
     this.stroke = null;
@@ -47,7 +53,7 @@ export class DrawMode {
     this.viewport = new PixelViewport($('#draw-stage'), {
       render: (ctx, v) => this.render(ctx, v),
       onDown: (x, y, e) => this.onDown(x, y, e),
-      onMove: (x, y) => this.onMove(x, y),
+      onMove: (x, y, e) => this.onMove(x, y, e),
       onUp: () => this.onUp(),
       onCancel: () => this.onCancel(),
       onHover: (c) => { this.hoverCell = c; this._updateCoords(); },
@@ -73,6 +79,10 @@ export class DrawMode {
           this.brush = clamp(s.ui.brush | 0 || 1, 1, 8);
           this.mirrorX = !!s.ui.mirrorX; this.mirrorY = !!s.ui.mirrorY;
           this.showGrid = s.ui.showGrid !== false;
+          this.pixelPerfect = s.ui.pixelPerfect !== false;
+          this.pressure = s.ui.pressure !== false;
+          this.shadeDir = s.ui.shadeDir === 1 ? 1 : -1;
+          this.audioMuted = !!s.ui.audioMuted;
         }
         this.dirty = !!s.dirty;
         restored = true;
@@ -119,10 +129,71 @@ export class DrawMode {
     $('#draw-size').textContent = `${doc.width} × ${doc.height}`;
     this._updateProjectLabel();
     this._updateUndoUI();
+    this.playTag = -1;
+    this._loadAudio();
     this._buildTimeline();
     this._buildLayers();
     this._updateSelBar();
     this.saveSession();
+  }
+
+  /* =========================================================
+   * Audio (pista para sincronizar la animación)
+   * El audio se guarda aparte (clave audio:<id>) para no reescribirlo
+   * en cada autoguardado; el archivo .pixora lo incluye completo.
+   * ========================================================= */
+  _loadAudio() {
+    const d = this.doc;
+    if (this.audio && this.audio.el) this.audio.el.pause();
+    this.audio = null;
+    if (d.importAudio) {
+      const id = uid();
+      saveJSON('audio:' + id, { name: d.importAudio.name || 'audio', data: d.importAudio.data });
+      d.audioId = id; d.audioName = d.importAudio.name || 'audio';
+      delete d.importAudio;
+    }
+    if (d.audioId) {
+      const rec = loadJSON('audio:' + d.audioId);
+      if (rec && rec.data) this.audio = { id: d.audioId, name: rec.name, data: rec.data, el: new Audio(rec.data) };
+      else { d.audioId = null; d.audioName = ''; }
+    }
+    this._updateAudioUI();
+  }
+
+  async addAudio(file) {
+    if (file.size > 25 * 1024 * 1024) { toast('El audio es muy grande (máx. 25 MB)', 'error'); return; }
+    const data = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(file); });
+    const id = uid();
+    const name = (file.name || 'audio').slice(0, 80);
+    saveJSON('audio:' + id, { name, data });
+    this.doc.audioId = id; this.doc.audioName = name;
+    this.dirty = true;
+    this._loadAudio();
+    this.saveSession();
+    toast(`Audio «${name}» añadido. Suena al reproducir y en el video.`, 'ok', 3500);
+  }
+
+  removeAudio() {
+    if (!this.audio) return;
+    this.audio.el.pause();
+    this.doc.audioId = null; this.doc.audioName = '';
+    this.audio = null;
+    this.dirty = true;
+    this._updateAudioUI();
+    this.saveSession();
+  }
+
+  _updateAudioUI() {
+    const el = $('#audio-name');
+    if (!el) return;
+    el.textContent = this.audio ? `🎵 ${this.audio.name}` : 'Sin audio. Añade música, voces o efectos para sincronizar tu animación.';
+    $('#audio-remove').disabled = !this.audio;
+    $('#audio-mute').checked = this.audioMuted;
+    $('#audio-mute').disabled = !this.audio;
+  }
+
+  exportExtras() {
+    return this.audio ? { audio: { name: this.audio.name, data: this.audio.data } } : {};
   }
 
   /** Píxeles de la capa activa en el fotograma activo (lo que se edita). */
@@ -132,7 +203,7 @@ export class DrawMode {
 
   _allState() {
     const d = this.doc;
-    return { t: 'all', cels: d.cels.map((fc) => fc.map((c) => c.slice())), layers: d.layers.map((l) => ({ ...l })), durs: d.durs.slice(), cur: this.cur, layer: this.layer };
+    return { t: 'all', cels: d.cels.map((fc) => fc.map((c) => c.slice())), layers: d.layers.map((l) => ({ ...l })), durs: d.durs.slice(), tags: d.tags.map((t) => ({ ...t })), cur: this.cur, layer: this.layer };
   }
 
   /** Recalcula la imagen combinada de un fotograma. */
@@ -194,8 +265,7 @@ export class DrawMode {
   }
 
   /** Aplica el pincel (cuadrado de brush×brush) en una celda. */
-  _plot(x, y, c) {
-    const n = this.brush;
+  _plot(x, y, c, n = this.brush, paint = null) {
     const off = Math.floor((n - 1) / 2);
     let changed = false;
     for (const [px, py] of this._mirrorPoints(x, y)) {
@@ -204,7 +274,7 @@ export class DrawMode {
           // Para el espejo, el pincel se refleja también (por eso restamos)
           const ax = px === x ? px - off + dx : px + off - dx;
           const ay = py === y ? py - off + dy : py + off - dy;
-          if (this._set(ax, ay, c)) changed = true;
+          if (paint ? paint(ax, ay) : this._set(ax, ay, c)) changed = true;
         }
       }
     }
@@ -280,14 +350,59 @@ export class DrawMode {
       return;
     }
 
-    // Pincel / borrador: empieza un trazo
+    // Pincel / borrador / tramado / sombreado: empieza un trazo
     const c = tool === 'eraser' ? 0 : this.color;
-    this.stroke = { before, last: [x, y], color: c, changed: false };
-    this.stroke.changed = this._plot(x, y, c);
+    const shadeDir = e.button === 2 ? -this.shadeDir : this.shadeDir;
+    this.stroke = { before, last: [x, y], color: c, changed: false, tool, pts: [], shaded: new Set(), shadeDir };
+    this.stroke.changed = this._strokePoint(x, y, e);
     this._afterPaint();
   }
 
-  onMove(x, y) {
+  /** Tamaño del pincel según la presión del lápiz (Apple Pencil, S Pen…). */
+  _pressureSize(e) {
+    if (!this.pressure || !e || e.pointerType !== 'pen' || !(e.pressure > 0)) return this.brush;
+    return clamp(Math.round(this.brush * Math.min(1, e.pressure * 1.4)), 1, this.brush);
+  }
+
+  /** Pinta un punto del trazo según la herramienta. */
+  _strokePoint(x, y, e) {
+    const s = this.stroke;
+    const n = this._pressureSize(e);
+    const w = this.doc.width;
+    let paint = null;
+    if (s.tool === 'dither') {
+      // Tramado de tablero de ajedrez: solo una de cada dos celdas
+      paint = (ax, ay) => (((ax + ay) & 1) === 0 ? this._set(ax, ay, s.color) : false);
+    } else if (s.tool === 'shade') {
+      // Sombreado: oscurece o aclara los píxeles ya pintados (una vez por trazo)
+      const cel = this.cel();
+      paint = (ax, ay) => {
+        if (ax < 0 || ay < 0 || ax >= w || ay >= this.doc.height) return false;
+        const i = ay * w + ax;
+        if (s.shaded.has(i) || cel[i] === 0) return false;
+        s.shaded.add(i);
+        return this._set(ax, ay, shadeColor(cel[i], s.shadeDir));
+      };
+    }
+    const changed = this._plot(x, y, s.color, n, paint);
+    // Pixel perfect: quita las esquinas dobles de las líneas a mano alzada
+    if (this.pixelPerfect && n === 1 && (s.tool === 'pencil' || s.tool === 'eraser')) {
+      const pts = s.pts;
+      pts.push([x, y]);
+      if (pts.length >= 3) {
+        const [a, b, c] = pts.slice(-3);
+        if ((a[0] === b[0] || a[1] === b[1]) && (c[0] === b[0] || c[1] === b[1]) && a[0] !== c[0] && a[1] !== c[1]) {
+          for (const [px, py] of this._mirrorPoints(b[0], b[1])) {
+            if (px >= 0 && py >= 0 && px < w && py < this.doc.height) this._set(px, py, s.before.d[py * w + px]);
+          }
+          pts.splice(pts.length - 2, 1);
+        }
+      }
+    }
+    return changed;
+  }
+
+  onMove(x, y, e) {
     const s = this.stroke;
     if (!s) return;
     if (s.sel) { this._selUpdate(x, y); return; }
@@ -301,7 +416,11 @@ export class DrawMode {
     const [lx, ly] = s.last;
     if (lx === x && ly === y) return;
     // Interpolamos con Bresenham para que no haya huecos en trazos rápidos.
-    bresenham(lx, ly, x, y, (px, py) => { if (this._plot(px, py, s.color)) s.changed = true; });
+    let first = true;
+    bresenham(lx, ly, x, y, (px, py) => {
+      if (first) { first = false; return; }   // el punto inicial ya se pintó
+      if (this._strokePoint(px, py, e)) s.changed = true;
+    });
     s.last = [x, y];
     this._afterPaint();
   }
@@ -601,6 +720,7 @@ export class DrawMode {
       this.doc.cels = st.cels.map((fc) => fc.map((c) => c.slice()));
       this.doc.layers = st.layers.map((l) => ({ ...l }));
       this.doc.durs = st.durs.slice();
+      this.doc.tags = (st.tags || []).map((t) => ({ ...t }));
       this.layer = clamp(st.layer, 0, this.doc.layers.length - 1);
       this.cur = clamp(st.cur, 0, this.doc.cels.length - 1);
       this._recompositeAll();
@@ -663,6 +783,7 @@ export class DrawMode {
       const fc = copy ? d.cels[this.cur].map((c) => c.slice()) : d.layers.map(() => new Uint32Array(n));
       d.cels.splice(this.cur + 1, 0, fc);
       d.durs.splice(this.cur + 1, 0, copy ? d.durs[this.cur] | 0 : 0);
+      this._shiftTags(this.cur + 1, 1);
       return this.cur + 1;
     });
   }
@@ -672,6 +793,7 @@ export class DrawMode {
     this._structural(() => {
       this.doc.cels.splice(this.cur, 1);
       this.doc.durs.splice(this.cur, 1);
+      this._shiftTags(this.cur, -1);
       return Math.min(this.cur, this.doc.cels.length - 1);
     });
   }
@@ -685,6 +807,75 @@ export class DrawMode {
       [du[this.cur], du[j]] = [du[j], du[this.cur]];
       return j;
     });
+  }
+
+  /** Ajusta las etiquetas al insertar (+1) o borrar (-1) el fotograma k. */
+  _shiftTags(k, delta) {
+    const n = this.doc.cels.length;
+    this.doc.tags = this.doc.tags.filter((t) => {
+      if (delta > 0) {
+        if (t.from >= k) { t.from++; t.to++; } else if (t.to >= k - 1 && t.to < k) { /* añadido justo detrás: lo incluimos */ t.to++; } else if (t.to >= k) t.to++;
+      } else {
+        if (t.from > k) t.from--;
+        if (t.to >= k) t.to--;
+        if (t.to < t.from) return false;
+      }
+      t.from = clamp(t.from, 0, n - 1); t.to = clamp(t.to, t.from, n - 1);
+      return true;
+    });
+    if (this.playTag >= this.doc.tags.length) this.playTag = -1;
+  }
+
+  /** Rango de fotogramas que se reproduce/exporta (etiqueta o todo). */
+  _range(tagIdx = this.playTag) {
+    const t = this.doc.tags[tagIdx];
+    return t ? [t.from, t.to] : [0, this.doc.cels.length - 1];
+  }
+
+  /** Ventana de etiquetas: crear, reproducir y borrar animaciones con nombre. */
+  async openTags() {
+    const d = this.doc;
+    const body = document.createElement('div');
+    const render = () => {
+      const n = d.cels.length;
+      body.innerHTML = `
+        <p class="small muted">Las etiquetas separan varias animaciones en un mismo archivo (caminar, saltar, parpadear…). Se exportan en el GIF, el video y el JSON de la hoja de sprites.</p>
+        <div class="tag-list">${d.tags.length ? d.tags.map((t, i) => `
+          <div class="tag-row${i === this.playTag ? ' active' : ''}">
+            <span class="tag-dot" style="background:${t.color}"></span>
+            <b>${t.name.replace(/</g, '&lt;')}</b>
+            <span class="muted small">fotogramas ${t.from + 1}–${t.to + 1}</span>
+            <button class="btn btn-sm" data-play="${i}">${i === this.playTag ? '✓ Activa' : 'Usar'}</button>
+            <button class="btn btn-sm btn-icon" data-del="${i}" title="Eliminar etiqueta"><svg class="ic"><use href="#i-trash"/></svg></button>
+          </div>`).join('') : '<p class="small muted">Todavía no hay etiquetas.</p>'}
+          <button class="btn btn-sm" data-play="-1" ${this.playTag < 0 ? 'disabled' : ''}>Reproducir toda la línea de tiempo</button>
+        </div>
+        <h4 class="tag-h">Nueva etiqueta</h4>
+        <div class="tag-form">
+          <label class="field"><span>Nombre</span><input type="text" id="tag-name" maxlength="30" value="Animación ${d.tags.length + 1}"></label>
+          <div class="two-col">
+            <label class="field"><span>Desde</span><input type="number" id="tag-from" min="1" max="${n}" value="${this.cur + 1}"></label>
+            <label class="field"><span>Hasta</span><input type="number" id="tag-to" min="1" max="${n}" value="${n}"></label>
+          </div>
+          <button class="btn btn-primary" id="tag-add">Añadir etiqueta</button>
+        </div>`;
+      body.querySelectorAll('[data-play]').forEach((b) => b.addEventListener('click', () => { this.playTag = +b.dataset.play; this._buildTimeline(); render(); }));
+      body.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', () => {
+        const i = +b.dataset.del;
+        this._structural(() => { d.tags.splice(i, 1); if (this.playTag === i) this.playTag = -1; else if (this.playTag > i) this.playTag--; });
+        render();
+      }));
+      body.querySelector('#tag-add').addEventListener('click', () => {
+        const name = body.querySelector('#tag-name').value.trim() || `Animación ${d.tags.length + 1}`;
+        let from = clamp((+body.querySelector('#tag-from').value || 1) - 1, 0, n - 1);
+        let to = clamp((+body.querySelector('#tag-to').value || n) - 1, 0, n - 1);
+        if (to < from) [from, to] = [to, from];
+        this._structural(() => { d.tags.push({ name: name.slice(0, 30), from, to, color: TAG_COLORS[d.tags.length % TAG_COLORS.length] }); });
+        render();
+      });
+    };
+    render();
+    await showDialog({ title: 'Etiquetas de animación', body, actions: [{ label: 'Listo', value: null, variant: 'primary' }] });
   }
 
   /** Duración propia del fotograma actual (0 = según los FPS). */
@@ -724,7 +915,7 @@ export class DrawMode {
       const d = this.doc, at = this.layer + 1;
       let k = d.layers.length + 1;
       while (d.layers.some((l) => l.name === `Capa ${k}`)) k++;
-      d.layers.splice(at, 0, { name: `Capa ${k}`, visible: true });
+      d.layers.splice(at, 0, { name: `Capa ${k}`, visible: true, opacity: 1 });
       d.cels.forEach((fc) => fc.splice(at, 0, new Uint32Array(n)));
       this.layer = at;
     });
@@ -734,7 +925,7 @@ export class DrawMode {
     if (this.doc.layers.length >= MAX_LAYERS) { toast(`Máximo ${MAX_LAYERS} capas`); return; }
     this._structural(() => {
       const d = this.doc, at = this.layer + 1;
-      d.layers.splice(at, 0, { name: (d.layers[this.layer].name + ' copia').slice(0, 40), visible: true });
+      d.layers.splice(at, 0, { name: (d.layers[this.layer].name + ' copia').slice(0, 40), visible: true, opacity: d.layers[this.layer].opacity ?? 1 });
       d.cels.forEach((fc) => fc.splice(at, 0, fc[this.layer].slice()));
       this.layer = at;
     });
@@ -830,6 +1021,24 @@ export class DrawMode {
     $('#layer-del').disabled = d.layers.length <= 1;
     const chip = $('#tl-layer-name');
     if (chip) chip.textContent = d.layers[this.layer].name;
+    const op = Math.round((d.layers[this.layer].opacity ?? 1) * 100);
+    $('#layer-opacity').value = op;
+    $('#layer-opacity-val').textContent = op + '%';
+  }
+
+  /** Opacidad de la capa activa (0–100). */
+  setLayerOpacity(v, final = false) {
+    const l = this.doc.layers[this.layer];
+    l.opacity = clamp(v, 0, 100) / 100;
+    $('#layer-opacity-val').textContent = Math.round(l.opacity * 100) + '%';
+    if (!this._opRaf) this._opRaf = requestAnimationFrame(() => { this._opRaf = 0; this._recompositeAll(); });
+    if (final) {
+      this.dirty = true;
+      this._recompositeAll();
+      this._buildTimeline();
+      this.tl.record();
+      this.saveSession();
+    }
   }
 
   _layerThumb(i) {
@@ -880,11 +1089,13 @@ export class DrawMode {
   togglePlay() { if (this.playing) this.stop(); else this.play(); }
 
   play() {
-    if (this.doc.frames.length < 2) { toast('Añade más fotogramas para ver la animación'); return; }
+    const [ra, rz] = this._range();
+    if (rz - ra < 1) { toast('Añade más fotogramas para ver la animación'); return; }
     if (this.stroke) return;
     // Pre-renderizamos cada fotograma para que la reproducción sea fluida
     this._playCanvases = this.doc.frames.map((f) => pixelsToCanvas(f, this.doc.width, this.doc.height, 1));
-    this._seq = playSequence(this.doc.frames.length, this.doc.loop);
+    const [a, z] = this._range();
+    this._seq = playSequence(z - a + 1, this.doc.loop).map((i) => i + a);
     this._seqPos = 0;
     this.playIdx = this._seq[0];
     this.playing = true;
@@ -899,12 +1110,14 @@ export class DrawMode {
       this._timer = setTimeout(step, this._frameDelay(this.playIdx));
     };
     this._timer = setTimeout(step, this._frameDelay(this.playIdx));
+    if (this.audio && !this.audioMuted) { this.audio.el.currentTime = 0; this.audio.el.play().catch(() => {}); }
     this.viewport.requestRender();
   }
 
   stop() {
     if (!this.playing) return;
     clearTimeout(this._timer);
+    if (this.audio) this.audio.el.pause();
     this.playing = false;
     this._playCanvases = null;
     $('#tl-play use').setAttribute('href', '#i-play');
@@ -923,6 +1136,11 @@ export class DrawMode {
       b.title = `Fotograma ${i + 1}`;
       const du = this.doc.durs[i] | 0;
       b.innerHTML = `<span>${i + 1}</span>` + (du ? `<em class="tl-ms">${du}</em>` : '');
+      const tag = this.doc.tags.find((t) => i >= t.from && i <= t.to);
+      if (tag) {
+        b.style.boxShadow = `inset 0 3px 0 ${tag.color}`;
+        if (i === tag.from) { const lb = document.createElement('i'); lb.className = 'tl-tag'; lb.style.background = tag.color; lb.textContent = tag.name; b.appendChild(lb); }
+      }
       b.prepend(this._thumbCanvas(f));
       b.addEventListener('click', () => this.selectFrame(i));
       el.appendChild(b);
@@ -930,6 +1148,8 @@ export class DrawMode {
     $('#tl-fps').value = String(this.doc.fps);
     this._updateLoopUI();
     $('#tl-onion').classList.toggle('active', this.onion);
+    $('#tl-tags').classList.toggle('active', this.playTag >= 0);
+    $('#tl-tags').title = this.playTag >= 0 ? `Etiqueta activa: ${this.doc.tags[this.playTag].name}` : 'Etiquetas de animación';
     this._updateFrameButtons();
     this._updateDurUI();
   }
@@ -1053,13 +1273,13 @@ export class DrawMode {
     ctx.strokeRect(Math.round(x0) - 0.5, Math.round(y0) - 0.5, Math.round(W) + 1, Math.round(H) + 1);
 
     // Vista previa del pincel bajo el cursor
-    if (this.hoverCell && !this.playing && !this.viewport.spaceHeld && (this.tool === 'pencil' || this.tool === 'eraser' || this.tool === 'line' || this.tool === 'rect' || this.tool === 'ellipse') && !this.stroke) {
+    if (this.hoverCell && !this.playing && !this.viewport.spaceHeld && ['pencil', 'eraser', 'line', 'rect', 'ellipse', 'dither', 'shade'].includes(this.tool) && !this.stroke) {
       const n = this.brush, off = Math.floor((n - 1) / 2);
       const [hx, hy] = this.hoverCell;
       for (const [px, py] of this._mirrorPoints(hx, hy)) {
         const bx = (px === hx ? px - off : px + off - n + 1), by = (py === hy ? py - off : py + off - n + 1);
         const rx = x0 + bx * v.scale, ry = y0 + by * v.scale, s = n * v.scale;
-        if (this.tool !== 'eraser') {
+        if (this.tool !== 'eraser' && this.tool !== 'shade') {
           ctx.globalAlpha = 0.55;
           ctx.fillStyle = intToHex(this.color);
           ctx.fillRect(rx, ry, s, s);
@@ -1128,7 +1348,7 @@ export class DrawMode {
     const hex = intToHex(this.color);
     if (this.customColors.includes(hex)) { toast('Ese color ya está en Mis colores'); return; }
     this.customColors.push(hex);
-    if (this.customColors.length > 64) this.customColors.shift();
+    if (this.customColors.length > 256) this.customColors.shift();
     saveJSON('customColors', this.customColors);
     this._buildCustomPalette();
     toast('Color añadido a Mis colores', 'ok');
@@ -1151,6 +1371,12 @@ export class DrawMode {
     this.viewport.updateCursor(t === 'picker' ? 'picker' : t === 'move' ? 'move' : 'draw');
     this._updateSelBar();
     this.viewport.requestRender();
+  }
+
+  setShadeDir(d) {
+    this.shadeDir = d < 0 ? -1 : 1;
+    document.querySelectorAll('#draw-shade-dir button').forEach((b) => b.classList.toggle('active', +b.dataset.dir === this.shadeDir));
+    this.saveSession();
   }
 
   setBrush(n) {
@@ -1178,6 +1404,9 @@ export class DrawMode {
     this.setColor(this.color);
     this.setBrush(this.brush);
     this.toggleGrid(this.showGrid);
+    $('#draw-pixel-perfect').checked = this.pixelPerfect;
+    $('#draw-pressure').checked = this.pressure;
+    this.setShadeDir(this.shadeDir);
     $('#draw-mirror-x').classList.toggle('active', this.mirrorX);
     $('#draw-mirror-y').classList.toggle('active', this.mirrorY);
     this.setTool(this.tool);
@@ -1243,6 +1472,100 @@ export class DrawMode {
     this._commit(before);
   }
 
+  /** Colores usados en el dibujo (todas las capas y fotogramas), más usados primero. */
+  _usedColors() {
+    const counts = new Map();
+    for (const fc of this.doc.cels) for (const cel of fc) for (let i = 0; i < cel.length; i++) {
+      const c = cel[i];
+      if (c !== 0) counts.set(c, (counts.get(c) || 0) + 1);
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([c]) => c);
+  }
+
+  /** Reemplaza un color por otro en la capa, el fotograma o todo el dibujo. */
+  async askReplaceColor() {
+    const used = this._usedColors().slice(0, 64);
+    if (!used.length) { toast('El dibujo está vacío'); return; }
+    const body = document.createElement('div');
+    let from = used.includes(this.color) ? this.color : used[0];
+    body.innerHTML = `
+      <p class="small muted">1. Toca el color que quieres cambiar:</p>
+      <div class="palette rc-used">${used.map((c) => `<button type="button" class="swatch" data-c="${c}" style="background:${intToHex(c)}" title="${intToHex(c).toUpperCase()}"></button>`).join('')}</div>
+      <p class="small muted" style="margin-top:10px">2. Elige el nuevo color:</p>
+      <label class="color-big rc-to"><input type="color" id="rc-to" value="${intToHex(this.color)}"><span class="current-swatch" style="background:${intToHex(this.color)}"></span></label>
+      <label class="field" style="margin-top:10px"><span>Dónde</span>
+        <select id="rc-scope">
+          <option value="all">Todo el dibujo (todas las capas y fotogramas)</option>
+          <option value="layer">Capa actual, todos los fotogramas</option>
+          <option value="cel">Capa actual, solo este fotograma</option>
+        </select></label>`;
+    const mark = () => body.querySelectorAll('.rc-used .swatch').forEach((b) => b.classList.toggle('active', +b.dataset.c === from));
+    body.querySelectorAll('.rc-used .swatch').forEach((b) => b.addEventListener('click', () => { from = +b.dataset.c; mark(); }));
+    const toIn = body.querySelector('#rc-to');
+    toIn.addEventListener('input', () => { body.querySelector('.rc-to .current-swatch').style.background = toIn.value; });
+    mark();
+    const res = await showDialog({
+      title: 'Reemplazar color', body,
+      actions: [{ label: 'Cancelar', value: null }, { label: 'Reemplazar', value: 'ok', variant: 'primary' }],
+      getValue: (b) => ({ to: hexToInt(b.querySelector('#rc-to').value), scope: b.querySelector('#rc-scope').value }),
+    });
+    if (!res || res.to === null) return;
+    let count = 0;
+    this._structural(() => {
+      const d = this.doc;
+      d.cels.forEach((fc, f) => fc.forEach((cel, l) => {
+        if (res.scope !== 'all' && l !== this.layer) return;
+        if (res.scope === 'cel' && f !== this.cur) return;
+        for (let i = 0; i < cel.length; i++) if (cel[i] === from) { cel[i] = res.to; count++; }
+      }));
+      if (!count) return false;
+    });
+    toast(count ? `${count} píxeles cambiados` : 'Ese color no aparece en la zona elegida', count ? 'ok' : '');
+  }
+
+  /* ---------- Paletas: importar / exportar ---------- */
+  async importPalette(file) {
+    try {
+      let colors = [];
+      if (file.type.startsWith('image/')) {
+        const img = await loadImageFromFile(file);
+        const { ctx } = makeCanvas(img.width, img.height);
+        ctx.drawImage(img, 0, 0);
+        const data = ctx.getImageData(0, 0, img.width, img.height).data;
+        const set = new Set();
+        for (let i = 0; i < data.length && set.size < 256; i += 4) if (data[i + 3] > 127) set.add(rgbToInt(data[i], data[i + 1], data[i + 2]));
+        colors = [...set];
+      } else {
+        colors = parsePalette(await file.text());
+      }
+      if (!colors.length) { toast('No se encontraron colores en el archivo', 'error'); return; }
+      const hexes = colors.map(intToHex);
+      this.customColors = [...new Set([...this.customColors, ...hexes])].slice(-256);
+      saveJSON('customColors', this.customColors);
+      this._buildCustomPalette();
+      toast(`${hexes.length} colores añadidos a Mis colores`, 'ok');
+    } catch (e) {
+      toast('No se pudo leer la paleta: ' + (e.message || e), 'error');
+    }
+  }
+
+  exportPalette() {
+    const cols = this.customColors.length ? this.customColors : this._usedColors().map(intToHex);
+    if (!cols.length) { toast('No hay colores que exportar'); return; }
+    // Formato .hex (Lospec, Aseprite): un color RRGGBB por línea
+    const blob = new Blob([cols.map((h) => h.replace('#', '').toUpperCase()).join('\n') + '\n'], { type: 'text/plain' });
+    downloadBlob(blob, `${sanitizeFilename(this.doc.name || 'paleta')}.hex`);
+  }
+
+  colorsFromDrawing() {
+    const hexes = this._usedColors().slice(0, 256).map(intToHex);
+    if (!hexes.length) { toast('El dibujo está vacío'); return; }
+    this.customColors = [...new Set([...this.customColors, ...hexes])].slice(-256);
+    saveJSON('customColors', this.customColors);
+    this._buildCustomPalette();
+    toast(`${hexes.length} colores del dibujo en Mis colores`, 'ok');
+  }
+
   /** Importa un PNG (u otra imagen) como lienzo editable. */
   async importImage(file) {
     try {
@@ -1305,8 +1628,9 @@ export class DrawMode {
     items.push({ label: 'Speed art (video)…', sub: 'Mira y comparte cómo hiciste tu dibujo', icon: 'i-play', run: () => this.openSpeedArt() });
     if (n > 1) {
       items.push(
+        { label: 'Video de la animación…', sub: this.audio ? 'MP4 con tu audio, listo para redes' : 'MP4 listo para redes', icon: 'i-film', run: () => this.askExportVideo() },
         { label: 'GIF animado…', sub: `${n} fotogramas a ${this.doc.fps} FPS`, icon: 'i-film', run: () => this.askExportAnim('gif') },
-        { label: 'Hoja de sprites (PNG)…', sub: 'Todos los fotogramas en una imagen', icon: 'i-grid', run: () => this.askExportAnim('sheet') },
+        { label: 'Hoja de sprites + JSON…', sub: 'Para Unity, Godot, GameMaker…', icon: 'i-grid', run: () => this.askExportAnim('sheet') },
       );
     }
     items.push(
@@ -1336,29 +1660,170 @@ export class DrawMode {
     const maxSide = kind === 'gif' ? 1024 : 4096;
     const scales = [1, 2, 4, 8, 16].filter((s) => Math.max(w, h) * s <= maxSide);
     const def = scales.reduce((best, s) => (Math.max(w, h) * s <= 512 ? s : best), 1);
+    const tags = this.doc.tags;
     const body = document.createElement('div');
     body.innerHTML = `<label class="field"><span>Escala</span><select id="an-scale">${scales.map((s) => `<option value="${s}" ${s === def ? 'selected' : ''}>${s}× — ${w * s}×${h * s} px por fotograma</option>`).join('')}</select></label>
+      ${kind === 'gif' && tags.length ? `<label class="field"><span>Animación</span><select id="an-tag"><option value="-1">Toda la línea de tiempo</option>${tags.map((t, i) => `<option value="${i}" ${i === this.playTag ? 'selected' : ''}>${t.name.replace(/</g, '&lt;')} (${t.from + 1}–${t.to + 1})</option>`).join('')}</select></label>` : ''}
+      ${kind === 'sheet' ? '<label class="check"><input type="checkbox" id="an-json" checked> <span>Incluir archivo JSON (formato Aseprite: posiciones, duraciones y etiquetas)</span></label>' : ''}
       <p class="small">${kind === 'gif'
-        ? `${this.doc.frames.length} fotogramas a ${this.doc.fps} FPS, ${this.doc.loop === 'pingpong' ? 'ida y vuelta' : 'en bucle'}. Se repite sin fin.`
-        : 'Los fotogramas se colocan en orden, de izquierda a derecha.'}</p>`;
-    const scale = await showDialog({
+        ? `Respeta la duración de cada fotograma y el modo ${this.doc.loop === 'pingpong' ? 'ida y vuelta' : 'bucle'}. Se repite sin fin.`
+        : 'Los fotogramas se colocan en orden, de izquierda a derecha. El JSON lo leen Unity, Godot, GameMaker, Phaser y otros motores.'}</p>`;
+    const opts = await showDialog({
       title: kind === 'gif' ? 'Exportar GIF animado' : 'Exportar hoja de sprites', body,
       actions: [{ label: 'Cancelar', value: null }, { label: 'Descargar', value: 'ok', variant: 'primary' }],
-      getValue: (b) => +b.querySelector('#an-scale').value,
+      getValue: (b) => ({ scale: +b.querySelector('#an-scale').value, tag: b.querySelector('#an-tag') ? +b.querySelector('#an-tag').value : -1, json: !!(b.querySelector('#an-json') && b.querySelector('#an-json').checked) }),
     });
-    if (!scale) return;
+    if (!opts) return;
+    const { scale } = opts;
     const base = sanitizeFilename(this.doc.name || 'animacion');
     try {
       if (kind === 'gif') {
-        const blob = encodeGIF(this.doc.frames, w, h, { scale, fps: this.doc.fps, mode: this.doc.loop, delays: this.doc.durs });
-        downloadBlob(blob, `${base}.gif`);
+        const [a, z] = this._range(opts.tag);
+        const blob = encodeGIF(this.doc.frames.slice(a, z + 1), w, h, { scale, fps: this.doc.fps, mode: this.doc.loop, delays: this.doc.durs.slice(a, z + 1) });
+        downloadBlob(blob, `${base}${opts.tag >= 0 ? '_' + sanitizeFilename(tags[opts.tag].name) : ''}.gif`);
       } else {
         const { canvas, cols, rows } = spriteSheetCanvas(this.doc.frames, w, h, scale);
-        downloadBlob(await canvasToBlob(canvas), `${base}_sprites_${cols}x${rows}.png`);
+        const png = `${base}_sprites.png`;
+        downloadBlob(await canvasToBlob(canvas), png);
+        if (opts.json) {
+          const json = this._spriteJSON(png, cols, rows, scale);
+          setTimeout(() => downloadBlob(new Blob([JSON.stringify(json, null, 1)], { type: 'application/json' }), `${base}_sprites.json`), 400);
+        }
       }
     } catch (e) {
       toast(e.message || 'No se pudo exportar', 'error');
     }
+  }
+
+  /** Datos de la hoja de sprites en el formato JSON de Aseprite (array). */
+  _spriteJSON(image, cols, rows, scale) {
+    const { width: w, height: h } = this.doc;
+    const fw = w * scale, fh = h * scale;
+    return {
+      frames: this.doc.frames.map((_, i) => ({
+        filename: `${this.doc.name || 'sprite'} ${i}.png`,
+        frame: { x: (i % cols) * fw, y: Math.floor(i / cols) * fh, w: fw, h: fh },
+        rotated: false, trimmed: false,
+        spriteSourceSize: { x: 0, y: 0, w: fw, h: fh },
+        sourceSize: { w: fw, h: fh },
+        duration: Math.round(this._frameDelay(i)),
+      })),
+      meta: {
+        app: 'PIXORA', version: '1.9', image, format: 'RGBA8888',
+        size: { w: cols * fw, h: rows * fh }, scale: String(scale),
+        frameTags: this.doc.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, direction: this.doc.loop === 'pingpong' ? 'pingpong' : 'forward', color: t.color })),
+        layers: this.doc.layers.map((l) => ({ name: l.name, opacity: Math.round((l.opacity ?? 1) * 255), blendMode: 'normal' })),
+      },
+    };
+  }
+
+  /* ---------- Video de la animación (MP4/WebM, con audio) ---------- */
+  async askExportVideo() {
+    const mime = pickMime();
+    if (!mime) { toast('Tu navegador no puede grabar video. Exporta un GIF.', 'error', 4000); return; }
+    const { width: w, height: h } = this.doc;
+    const scales = [1, 2, 3, 4, 6, 8, 10, 12, 16, 20, 24, 32].filter((s) => Math.max(w, h) * s <= 2160);
+    const def = scales.reduce((best, s) => (Math.max(w, h) * s <= 1080 ? s : best), scales[0] || 1);
+    const tags = this.doc.tags;
+    const body = document.createElement('div');
+    body.innerHTML = `
+      <label class="field"><span>Tamaño</span><select id="vx-scale">${scales.map((s) => `<option value="${s}" ${s === def ? 'selected' : ''}>${evenUp(w * s)}×${evenUp(h * s)} px</option>`).join('')}</select></label>
+      ${tags.length ? `<label class="field"><span>Animación</span><select id="vx-tag"><option value="-1">Toda la línea de tiempo</option>${tags.map((t, i) => `<option value="${i}" ${i === this.playTag ? 'selected' : ''}>${t.name.replace(/</g, '&lt;')}</option>`).join('')}</select></label>` : ''}
+      <label class="field"><span>Duración</span><select id="vx-loops">
+        ${this.audio ? '<option value="audio" selected>Lo que dure el audio</option>' : ''}
+        <option value="1">1 vez</option><option value="2">2 veces</option><option value="3" ${this.audio ? '' : 'selected'}>3 veces</option><option value="5">5 veces</option><option value="10">10 veces</option>
+      </select></label>
+      <label class="field"><span>Fondo (donde no hay píxeles)</span><input type="color" id="vx-bg" value="#ffffff"></label>
+      ${this.audio ? `<label class="check"><input type="checkbox" id="vx-audio" checked> <span>Incluir audio «${this.audio.name.replace(/</g, '&lt;')}»</span></label>` : ''}
+      <p class="small muted">El video se graba en tiempo real: tarda lo mismo que dura.</p>`;
+    const opts = await showDialog({
+      title: 'Video de la animación', body,
+      actions: [{ label: 'Cancelar', value: null }, { label: 'Grabar video', value: 'ok', variant: 'primary' }],
+      getValue: (b) => ({
+        scale: +b.querySelector('#vx-scale').value,
+        tag: b.querySelector('#vx-tag') ? +b.querySelector('#vx-tag').value : -1,
+        loops: b.querySelector('#vx-loops').value,
+        bg: b.querySelector('#vx-bg').value,
+        audio: !!(b.querySelector('#vx-audio') && b.querySelector('#vx-audio').checked),
+      }),
+    });
+    if (!opts) return;
+    this.stop();
+    const prog = document.createElement('div');
+    prog.innerHTML = '<p id="vx-status">Preparando…</p><div class="vx-bar"><div class="vx-fill" id="vx-fill" style="width:0%"></div></div>';
+    let cancelled = false;
+    showDialog({ title: 'Grabando video', body: prog, actions: [{ label: 'Cancelar', value: 'cancel' }] }).then((v) => { if (v === 'cancel') cancelled = true; });
+    try {
+      const blob = await this._recordVideo(opts, mime, (p, t) => {
+        prog.querySelector('#vx-fill').style.width = Math.round(p * 100) + '%';
+        prog.querySelector('#vx-status').textContent = `Grabando… ${Math.round(p * 100)}% (${t.toFixed(1)} s)`;
+      }, () => cancelled);
+      closeDialog(null);
+      if (!blob) return;
+      const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+      downloadBlob(blob, `${sanitizeFilename(this.doc.name || 'animacion')}.${ext}`);
+      toast(`Video listo (${ext.toUpperCase()}, ${(blob.size / 1048576).toFixed(1)} MB)`, 'ok', 3500);
+    } catch (e) {
+      closeDialog(null);
+      toast('No se pudo grabar el video: ' + (e.message || e), 'error', 4000);
+    }
+  }
+
+  async _recordVideo(opts, mime, onProgress, isCancelled) {
+    const { width: w, height: h } = this.doc;
+    const W = evenUp(w * opts.scale), H = evenUp(h * opts.scale);
+    const { canvas, ctx } = makeCanvas(W, H);
+    const [a, z] = this._range(opts.tag);
+    const seq = playSequence(z - a + 1, this.doc.loop).map((i) => i + a);
+    const delays = seq.map((i) => this._frameDelay(i));
+    const cycle = delays.reduce((x, y) => x + y, 0);
+    const frames = this.doc.frames.map((f) => pixelsToCanvas(f, w, h, 1));
+    const draw = (t) => {
+      let pos = t % cycle, k = 0;
+      while (k < seq.length - 1 && pos >= delays[k]) { pos -= delays[k]; k++; }
+      ctx.fillStyle = opts.bg; ctx.fillRect(0, 0, W, H);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(frames[seq[k]], 0, 0, w * opts.scale, h * opts.scale);
+    };
+    draw(0);
+    const stream = canvas.captureStream(30);
+    let actx = null, el = null;
+    let total = cycle * (opts.loops === 'audio' ? 1 : +opts.loops || 1);
+    if (opts.audio && this.audio) {
+      el = new Audio(this.audio.data);
+      await new Promise((res) => { if (el.readyState >= 1) res(); else { el.onloadedmetadata = res; el.onerror = res; } });
+      if (opts.loops === 'audio' && isFinite(el.duration) && el.duration > 0) total = Math.min(el.duration * 1000, 600000);
+      actx = new (window.AudioContext || window.webkitAudioContext)();
+      const src = actx.createMediaElementSource(el);
+      const dest = actx.createMediaStreamDestination();
+      src.connect(dest);
+      dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
+      await actx.resume().catch(() => {});
+    } else if (opts.loops === 'audio') total = cycle * 3;
+    const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
+    const chunks = [];
+    rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+    const done = new Promise((res, rej) => { rec.onstop = res; rec.onerror = (e) => rej(e.error || new Error('error de grabación')); });
+    rec.start(250);
+    if (el) { el.currentTime = 0; await el.play().catch(() => {}); }
+    const t0 = performance.now();
+    await new Promise((res) => {
+      const tick = () => {
+        const t = performance.now() - t0;
+        draw(Math.min(t, total - 1));
+        onProgress(Math.min(1, t / total), t / 1000);
+        if (t >= total || isCancelled()) { res(); return; }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    rec.stop();
+    if (el) el.pause();
+    stream.getTracks().forEach((t) => t.stop());
+    await done;
+    if (actx) actx.close().catch(() => {});
+    if (isCancelled()) return null;
+    return new Blob(chunks, { type: mime.split(';')[0] });
   }
 
   async askDownloadPNG() {
@@ -1402,7 +1867,7 @@ export class DrawMode {
     const ok = saveJSON('session:draw', {
       doc: serializeDraw(this.doc),
       dirty: this.dirty,
-      ui: { color: intToHex(this.color), brush: this.brush, mirrorX: this.mirrorX, mirrorY: this.mirrorY, showGrid: this.showGrid, frame: this.cur, layer: this.layer, onion: this.onion },
+      ui: { color: intToHex(this.color), brush: this.brush, mirrorX: this.mirrorX, mirrorY: this.mirrorY, showGrid: this.showGrid, frame: this.cur, layer: this.layer, onion: this.onion, pixelPerfect: this.pixelPerfect, pressure: this.pressure, shadeDir: this.shadeDir, audioMuted: this.audioMuted },
     });
     if (!ok && !this._warnedQuota) { this._warnedQuota = true; toast('Almacenamiento lleno: libera espacio en la galería', 'error', 4000); }
   }
@@ -1415,7 +1880,7 @@ export class DrawMode {
 
   handleKey(e) {
     const k = e.key.toLowerCase();
-    const map = { b: 'pencil', p: 'pencil', e: 'eraser', f: 'fill', i: 'picker', h: 'pan', m: 'select', v: 'move', l: 'line', r: 'rect', c: 'ellipse' };
+    const map = { b: 'pencil', p: 'pencil', e: 'eraser', f: 'fill', i: 'picker', h: 'pan', m: 'select', v: 'move', l: 'line', r: 'rect', c: 'ellipse', t: 'dither', s: 'shade' };
     if (map[k]) { this.setTool(map[k]); return true; }
     if (k === 'escape') { this.deselect(); return true; }
     if (k === 'delete' || k === 'backspace') { if (this.sel) { this.deleteSel(); return true; } return false; }
@@ -1523,6 +1988,29 @@ export class DrawMode {
     $('#layer-rename').addEventListener('click', () => this.renameLayer());
     $('#draw-layers-toggle').addEventListener('click', () => this._openLayers());
 
+    // Opacidad de capa
+    $('#layer-opacity').addEventListener('input', (e) => this.setLayerOpacity(+e.target.value));
+    $('#layer-opacity').addEventListener('change', (e) => this.setLayerOpacity(+e.target.value, true));
+    $('#tl-tags').addEventListener('click', () => this.openTags());
+
+    // Opciones del pincel
+    $('#draw-pixel-perfect').addEventListener('change', (e) => { this.pixelPerfect = e.target.checked; this.saveSession(); });
+    $('#draw-pressure').addEventListener('change', (e) => { this.pressure = e.target.checked; this.saveSession(); });
+    document.querySelectorAll('#draw-shade-dir button').forEach((b) => b.addEventListener('click', () => this.setShadeDir(+b.dataset.dir)));
+
+    // Colores: reemplazar y paletas
+    $('#draw-replace-color').addEventListener('click', () => { this._closeSheet(); this.askReplaceColor(); });
+    $('#pal-import').addEventListener('click', () => $('#pal-file').click());
+    $('#pal-file').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) this.importPalette(f); });
+    $('#pal-export').addEventListener('click', () => this.exportPalette());
+    $('#pal-from-doc').addEventListener('click', () => this.colorsFromDrawing());
+
+    // Audio
+    $('#audio-add').addEventListener('click', () => $('#audio-file').click());
+    $('#audio-file').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) this.addAudio(f).catch((er) => toast('No se pudo leer el audio: ' + (er.message || er), 'error')); });
+    $('#audio-remove').addEventListener('click', () => this.removeAudio());
+    $('#audio-mute').addEventListener('change', (e) => { this.audioMuted = e.target.checked; if (this.audioMuted && this.audio) this.audio.el.pause(); this.saveSession(); });
+
     // Barra de selección
     document.querySelectorAll('#sel-bar [data-sel]').forEach((b) => b.addEventListener('click', () => {
       const a = b.dataset.sel;
@@ -1593,3 +2081,27 @@ function ellipseRect(x0, y0, x1, y1, plot) {
     plot(x0 - 1, y1); plot(x1 + 1, y1--);
   }
 }
+
+/**
+ * Lee paletas en los formatos más comunes:
+ * .hex (Lospec), .gpl (GIMP/Aseprite), .pal (JASC/Paint Shop Pro), .txt (Paint.NET).
+ */
+function parsePalette(text) {
+  const out = [];
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const isJasc = lines[0] === 'JASC-PAL';
+  const isGpl = lines[0] === 'GIMP Palette';
+  for (const [k, line] of lines.entries()) {
+    if (line.startsWith(';') || line.startsWith('#') && !/^#[0-9a-f]{6}$/i.test(line)) continue;
+    if (isJasc && k < 3) continue;
+    if (isGpl && (/^(Name|Columns):/i.test(line) || k === 0)) continue;
+    let m = line.match(/^(\d{1,3})\s+(\d{1,3})\s+(\d{1,3})/);
+    if (m) { out.push(rgbToInt(+m[1] & 255, +m[2] & 255, +m[3] & 255)); continue; }
+    m = line.match(/^#?(?:[0-9a-f]{2})?([0-9a-f]{6})$/i);
+    if (m) out.push(hexToInt('#' + m[1]));
+  }
+  return [...new Set(out.filter((c) => c !== null))];
+}
+
+/** Redondea al par superior (los videos H.264 necesitan dimensiones pares). */
+function evenUp(v) { return Math.max(2, Math.ceil(v / 2) * 2); }

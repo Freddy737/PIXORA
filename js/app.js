@@ -5,7 +5,7 @@
  */
 import { DrawMode } from './drawMode.js';
 import { CbnMode } from './cbnMode.js';
-import { Projects, deserializeAny, loadJSON, saveJSON, storageUsage } from './storage.js';
+import { Projects, deserializeAny, loadJSON, saveJSON, storageUsage, initStorage } from './storage.js';
 import { toast, setupMenu, showDialog, confirmDialog, promptDialog, escapeHtml } from './ui.js';
 import { thumbnailCanvas } from './exporter.js';
 import { downloadBlob, sanitizeFilename, formatDate, isTypingTarget } from './utils.js';
@@ -159,9 +159,11 @@ class App {
     const data = this.mode.serialize();
     if (!data) { toast('No hay ningún proyecto que exportar'); return; }
     const out = { app: 'PIXORA', ...data, exported: new Date().toISOString() };
-    const blob = new Blob([JSON.stringify(out)], { type: 'application/json' });
-    downloadBlob(blob, `${sanitizeFilename(data.name || (data.type === 'cbn' ? 'color-por-numero' : 'pixel-art'))}.pixora.json`);
-    toast('Proyecto exportado. Compártelo y ábrelo con «Importar proyecto».', 'ok', 3500);
+    if (this.mode.exportExtras) Object.assign(out, this.mode.exportExtras());   // p. ej. el audio
+    // Archivo .pixora: un JSON con todo el proyecto (capas, fotogramas, audio, speed art)
+    const blob = new Blob([JSON.stringify(out)], { type: 'application/octet-stream' });
+    downloadBlob(blob, `${sanitizeFilename(data.name || (data.type === 'cbn' ? 'color-por-numero' : 'pixel-art'))}.pixora`);
+    toast('Archivo .pixora guardado. Ábrelo desde ⋮ → «Abrir archivo .pixora».', 'ok', 3500);
   }
 
   async importJSON(file) {
@@ -170,6 +172,7 @@ class App {
       const obj = JSON.parse(text);
       const doc = deserializeAny(obj);
       doc.id = null; // un proyecto importado siempre es nuevo
+      if (obj.audio && obj.audio.data && doc.type === 'draw') doc.importAudio = obj.audio;
       const target = doc.type === 'cbn' ? this.cbn : this.draw;
       this.setMode(doc.type);
       if (await target.loadDoc(doc)) toast(`«${doc.name || 'Proyecto'}» importado`, 'ok');
@@ -256,7 +259,8 @@ class App {
       grid.appendChild(card);
     }
     const kb = Math.round(storageUsage() / 1024);
-    $('#gallery-storage').textContent = `${Projects.list().length} proyecto(s) guardados · ${kb} KB usados en este navegador`;
+    const used = kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`;
+    $('#gallery-storage').textContent = `${Projects.list().length} proyecto(s) guardados · ${used} usados en este dispositivo`;
   }
 
   async openProject(id) {
@@ -403,4 +407,5 @@ function cbnPercent(doc) {
   return total ? Math.floor((ok / total) * 100) : 0;
 }
 
-window.pixelArte = new App();
+// Primero cargamos el almacenamiento (IndexedDB) y luego arrancamos la app
+initStorage().finally(() => { window.pixelArte = new App(); });

@@ -1,5 +1,5 @@
 /**
- * Persistencia en localStorage.
+ * Persistencia (IndexedDB con caché en memoria; localStorage como respaldo).
  *
  * Claves:
  *   pxa:projects          → índice (metadatos) de proyectos de la galería
@@ -11,19 +11,102 @@ import { rleEncode, rleDecode, intToHex, hexToInt, uid } from './utils.js';
 
 const P = 'pxa:';
 
+/*
+ * Almacenamiento grande con IndexedDB.
+ * localStorage solo admite unos 5 MB; IndexedDB permite cientos de MB, lo
+ * necesario para animaciones largas con capas y audio. Para no complicar el
+ * resto de la app, todo se carga al inicio en una caché en memoria: leer es
+ * instantáneo (síncrono) y las escrituras se mandan a IndexedDB en segundo plano.
+ * Si IndexedDB no está disponible, se sigue usando localStorage.
+ */
+const cache = new Map();       // clave → texto JSON
+const pending = new Map();     // escrituras en cola (null = borrar)
+let db = null;
+let flushTimer = 0;
+const KEEP_IN_LOCAL = new Set(['theme']);   // se lee antes de cargar la app
+
+function idbOpen() {
+  return new Promise((res, rej) => {
+    if (!('indexedDB' in window)) { rej(new Error('sin IndexedDB')); return; }
+    const req = indexedDB.open('pixora', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('kv');
+    req.onsuccess = () => res(req.result);
+    req.onerror = () => rej(req.error);
+    req.onblocked = () => rej(new Error('IndexedDB bloqueado'));
+  });
+}
+
+function idbReadAll(database) {
+  return new Promise((res, rej) => {
+    const out = [];
+    const tx = database.transaction('kv', 'readonly');
+    const req = tx.objectStore('kv').openCursor();
+    req.onsuccess = () => {
+      const c = req.result;
+      if (c) { out.push([c.key, c.value]); c.continue(); } else res(out);
+    };
+    req.onerror = () => rej(req.error);
+  });
+}
+
+function flush() {
+  flushTimer = 0;
+  if (!db || !pending.size) return;
+  const tx = db.transaction('kv', 'readwrite');
+  const store = tx.objectStore('kv');
+  for (const [k, v] of pending) { if (v === null) store.delete(k); else store.put(v, k); }
+  pending.clear();
+  tx.onerror = () => console.warn('No se pudo guardar en IndexedDB', tx.error && tx.error.name);
+}
+
+function queue(key, value) {
+  pending.set(key, value);
+  if (!flushTimer) flushTimer = setTimeout(flush, 0);
+}
+
+/** Abre IndexedDB, carga todo en memoria y migra lo guardado en localStorage. */
+export async function initStorage() {
+  try {
+    db = await idbOpen();
+    for (const [k, v] of await idbReadAll(db)) cache.set(k, v);
+    const migrate = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const lk = localStorage.key(i);
+      if (!lk || !lk.startsWith(P)) continue;
+      const k = lk.slice(P.length);
+      if (KEEP_IN_LOCAL.has(k)) continue;
+      if (!cache.has(k)) { cache.set(k, localStorage.getItem(lk)); queue(k, cache.get(k)); }
+      migrate.push(lk);
+    }
+    flush();
+    // Liberamos localStorage una vez copiado (se mantiene el tema)
+    migrate.forEach((lk) => { try { localStorage.removeItem(lk); } catch { /* nada */ } });
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+    window.addEventListener('pagehide', flush);
+  } catch (e) {
+    console.warn('IndexedDB no disponible; se usa localStorage', e && e.message);
+    db = null;
+  }
+}
+
+export function storageBackend() { return db ? 'indexeddb' : 'localstorage'; }
+
 export function loadJSON(key, fallback = null) {
   try {
-    const raw = localStorage.getItem(P + key);
+    const raw = db ? cache.get(key) : localStorage.getItem(P + key);
     return raw ? JSON.parse(raw) : fallback;
   } catch {
     return fallback;
   }
 }
 
-/** Guarda un valor. Devuelve false si no hay espacio (QuotaExceededError). */
+/** Guarda un valor. Devuelve false si no hay espacio. */
 export function saveJSON(key, value) {
   try {
-    localStorage.setItem(P + key, JSON.stringify(value));
+    const str = JSON.stringify(value);
+    if (db) { cache.set(key, str); queue(key, str); return true; }
+    localStorage.setItem(P + key, str);
     return true;
   } catch (e) {
     console.warn('No se pudo guardar', key, e && e.name);
@@ -32,12 +115,14 @@ export function saveJSON(key, value) {
 }
 
 export function removeKey(key) {
+  if (db) { cache.delete(key); queue(key, null); return; }
   try { localStorage.removeItem(P + key); } catch { /* sin acceso */ }
 }
 
-/** Bytes aproximados usados por la app en localStorage. */
+/** Bytes aproximados usados por la app. */
 export function storageUsage() {
   let total = 0;
+  if (db) { for (const [k, v] of cache) total += (k.length + (v ? v.length : 0)) * 2; return total; }
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
@@ -57,7 +142,7 @@ export function storageUsage() {
  * para que los proyectos sigan siendo compatibles con versiones anteriores.
  */
 import { sanitizeTimelapse } from './timelapse.js';
-import { compositeInto } from './layers.js';
+import { compositeInto, sanitizeTags } from './layers.js';
 
 export function serializeDraw(doc) {
   const map = new Map();
@@ -74,7 +159,7 @@ export function serializeDraw(doc) {
     return rleEncode(idx);
   };
   const frames = doc.frames && doc.frames.length ? doc.frames : [doc.pixels];
-  const multiLayer = Array.isArray(doc.layers) && doc.layers.length > 1 && Array.isArray(doc.cels);
+  const multiLayer = Array.isArray(doc.layers) && Array.isArray(doc.cels) && (doc.layers.length > 1 || doc.layers.some((l) => (l.opacity !== undefined && l.opacity < 1) || !l.visible));
   const out = {
     v: 3, type: 'draw', id: doc.id || null, name: doc.name || '',
     width: doc.width, height: doc.height,
@@ -82,13 +167,15 @@ export function serializeDraw(doc) {
   };
   if (multiLayer) {
     // Con varias capas guardamos cada cel; la imagen combinada se recalcula al abrir
-    out.layers = doc.layers.map((l) => ({ name: l.name, visible: !!l.visible }));
+    out.layers = doc.layers.map((l) => ({ name: l.name, visible: !!l.visible, ...(l.opacity !== undefined && l.opacity < 1 ? { opacity: +l.opacity.toFixed(3) } : {}) }));
     out.cels = doc.cels.map((fc) => fc.map(enc));
   } else if (frames.length > 1) {
     out.frames = frames.map(enc);
   }
   if (Array.isArray(doc.layers) && doc.layers.length === 1 && doc.layers[0].name !== 'Capa 1') out.layers = [{ name: doc.layers[0].name, visible: true }];
   if (doc.durs && doc.durs.some((d) => d > 0)) out.durs = doc.durs.map((d) => d | 0);
+  if (doc.tags && doc.tags.length) out.tags = doc.tags;
+  if (doc.audioId) { out.audioId = doc.audioId; out.audioName = doc.audioName || ''; }
   if (doc.fps) out.fps = doc.fps;
   if (doc.loop) out.loop = doc.loop;
   if (doc.tl && doc.tl.steps.length) out.tl = doc.tl;   // grabación de speed art
@@ -107,7 +194,7 @@ export function deserializeDraw(obj) {
   };
   let layers = null, cels = null;
   if (Array.isArray(obj.cels) && Array.isArray(obj.layers) && obj.layers.length) {
-    layers = obj.layers.slice(0, 32).map((l, i) => ({ name: String(l && l.name || `Capa ${i + 1}`).slice(0, 40), visible: !(l && l.visible === false) }));
+    layers = obj.layers.slice(0, 32).map((l, i) => ({ name: String(l && l.name || `Capa ${i + 1}`).slice(0, 40), visible: !(l && l.visible === false), opacity: l && l.opacity !== undefined ? Math.max(0, Math.min(1, +l.opacity || 0)) : 1 }));
     cels = obj.cels.slice(0, 200).map((fc) => layers.map((_, l) => (fc && fc[l] ? dec(fc[l]) : new Uint32Array(w * h))));
   }
   const list = Array.isArray(obj.frames) && obj.frames.length ? obj.frames.slice(0, 200) : [obj.data];
@@ -122,6 +209,9 @@ export function deserializeDraw(obj) {
   return {
     type: 'draw', id: obj.id || null, name: obj.name || '', width: w, height: h,
     pixels: frames[0], frames, layers, cels, durs, fps, loop: obj.loop === 'pingpong' ? 'pingpong' : 'loop',
+    tags: sanitizeTags(obj.tags, frames.length),
+    audioId: typeof obj.audioId === 'string' ? obj.audioId.slice(0, 40) : null,
+    audioName: typeof obj.audioName === 'string' ? obj.audioName.slice(0, 80) : '',
     tl: sanitizeTimelapse(obj.tl),
   };
 }

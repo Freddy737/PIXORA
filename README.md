@@ -139,3 +139,13 @@ PIXORA graba cada trazo automáticamente (en Dibujo libre y en Color por número
 - **Formas**: línea (L), rectángulo (R) y elipse (C), con el tamaño de pincel y el espejo.
 - **Duración por fotograma**: cada fotograma puede durar distinto (también en el GIF exportado).
 - Lienzos de hasta 512×512.
+
+## Herramientas pro (v1.9)
+- **Almacenamiento grande (IndexedDB)**: los proyectos ya no dependen del límite de ~5 MB de localStorage; los datos antiguos se migran solos. Archivos **.pixora** para guardar y abrir proyectos completos (capas, etiquetas y audio incluidos).
+- **Pixel perfect** y **presión del lápiz** (Apple Pencil / stylus) en el pincel.
+- **Opacidad por capa** y **etiquetas** en la línea de tiempo (p. ej. «caminar», «saltar»), con reproducción y exportación por etiqueta.
+- **Tramado** (T) y **Sombreado** (S): oscurecer o aclarar con desplazamiento de tono; clic derecho invierte.
+- **Reemplazar color** (todo, capa o fotograma) y **paletas**: importar .hex/.gpl/.pal/.txt o imágenes, exportar .hex, extraer del dibujo.
+- **Pista de audio** sincronizada con la animación.
+- **Video de la animación** (MP4/WebM) con audio, escala y fondo configurables.
+- **Hoja de sprites + JSON** (formato compatible con Aseprite) para Unity, Godot, Phaser, etc.

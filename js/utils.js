@@ -192,3 +192,52 @@ export function isTypingTarget(el) {
   const tag = el.tagName;
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
 }
+
+/* ---------------- Color: HSL y sombreado ---------------- */
+export function rgbToHsl(r, g, b) {
+  r /= 255; g /= 255; b /= 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+  let h = 0, s = 0;
+  const l = (mx + mn) / 2;
+  if (mx !== mn) {
+    const d = mx - mn;
+    s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
+    if (mx === r) h = (g - b) / d + (g < b ? 6 : 0);
+    else if (mx === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h *= 60;
+  }
+  return [h, s, l];
+}
+
+export function hslToRgb(h, s, l) {
+  h = ((h % 360) + 360) % 360;
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = l - c / 2;
+  let r = 0, g = 0, b = 0;
+  if (h < 60) [r, g, b] = [c, x, 0];
+  else if (h < 120) [r, g, b] = [x, c, 0];
+  else if (h < 180) [r, g, b] = [0, c, x];
+  else if (h < 240) [r, g, b] = [0, x, c];
+  else if (h < 300) [r, g, b] = [x, 0, c];
+  else [r, g, b] = [c, 0, x];
+  return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+}
+
+/**
+ * Sombreado estilo pixel art: al oscurecer, el tono gira hacia el azul/violeta;
+ * al aclarar, hacia el amarillo. Así las sombras no quedan "sucias".
+ * dir = -1 oscurecer, +1 aclarar.
+ */
+export function shadeColor(c, dir) {
+  const a = (c >>> 24) & 255;
+  const [h, s, l] = rgbToHsl((c >>> 16) & 255, (c >>> 8) & 255, c & 255);
+  const target = dir < 0 ? 245 : 55;
+  let dh = ((target - h + 540) % 360) - 180;
+  const nh = s < 0.05 ? h : h + Math.sign(dh) * Math.min(Math.abs(dh), 10);
+  const nl = Math.max(0, Math.min(1, l + dir * 0.09));
+  const ns = Math.max(0, Math.min(1, s + (dir < 0 ? 0.04 : -0.03)));
+  const [r, g, b] = hslToRgb(nh, ns, nl);
+  return ((a << 24) | (r << 16) | (g << 8) | b) >>> 0;
+}
