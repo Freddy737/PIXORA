@@ -435,6 +435,8 @@ main { position: relative; min-height: 0; }
 .hc-txt small { color: var(--muted); font-size: 13px; }
 .home-foot { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px; margin-top: 18px; }
 .home-foot .btn { color: var(--text-2); }
+.home-legal { flex-basis: 100%; text-align: center; font-size: .78rem; color: var(--text-3, #8b8b9c); text-decoration: none; margin-top: 4px; }
+.home-legal:hover { text-decoration: underline; }
 
 /* ---------- Diálogos ---------- */
 .dialog {
