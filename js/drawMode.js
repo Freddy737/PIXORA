@@ -20,7 +20,7 @@ import { compositeInto, compositePixel, ensureLayers, TAG_COLORS } from './layer
 const $ = (s) => document.querySelector(s);
 const MAX_SIZE = 512;
 const MAX_LAYERS = 16;
-const DUR_OPTIONS = [0, 40, 60, 80, 100, 120, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000];
+const DUR_OPTIONS = [0, 8, 17, 25, 33, 40, 60, 80, 100, 120, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000];
 const MAX_FRAMES = 120;
 
 export class DrawMode {
@@ -1063,7 +1063,7 @@ export class DrawMode {
   }
 
   setFps(fps) {
-    this.doc.fps = clamp(fps | 0, 1, 30);
+    this.doc.fps = clamp(fps | 0, 1, 120);
     $('#tl-fps').value = String(this.doc.fps);
     if (this.playing) { this.stop(); this.play(); }
     this.dirty = true;
@@ -1102,21 +1102,34 @@ export class DrawMode {
     $('#tl-play use').setAttribute('href', '#i-pause');
     $('#tl-play').title = 'Pausar (Enter)';
     // Cada fotograma dura lo que indique su duración propia o los FPS
-    const step = () => {
-      this._seqPos = (this._seqPos + 1) % this._seq.length;
-      this.playIdx = this._seq[this._seqPos];
-      document.querySelectorAll('#tl-frames .tl-frame').forEach((b) => b.classList.toggle('playing', +b.dataset.i === this.playIdx));
-      this.viewport.requestRender();
-      this._timer = setTimeout(step, this._frameDelay(this.playIdx));
+    // Se usa requestAnimationFrame con reloj acumulado: setTimeout no es
+    // preciso a 60-120 FPS. Si la pantalla no llega a esa frecuencia, se
+    // saltan fotogramas para mantener la velocidad real de la animación.
+    let next = performance.now() + this._frameDelay(this.playIdx);
+    const tick = (now) => {
+      if (!this.playing) return;
+      if (now >= next) {
+        let guard = 0;
+        while (now >= next && guard++ < 1000) {
+          this._seqPos = (this._seqPos + 1) % this._seq.length;
+          this.playIdx = this._seq[this._seqPos];
+          next += this._frameDelay(this.playIdx);
+        }
+        if (now - next > 1000) next = now + this._frameDelay(this.playIdx); // tras pausa de pestaña
+        document.querySelectorAll('#tl-frames .tl-frame.playing').forEach((b) => b.classList.remove('playing'));
+        document.querySelector(`#tl-frames .tl-frame[data-i="${this.playIdx}"]`)?.classList.add('playing');
+        this.viewport.requestRender();
+      }
+      this._timer = requestAnimationFrame(tick);
     };
-    this._timer = setTimeout(step, this._frameDelay(this.playIdx));
+    this._timer = requestAnimationFrame(tick);
     if (this.audio && !this.audioMuted) { this.audio.el.currentTime = 0; this.audio.el.play().catch(() => {}); }
     this.viewport.requestRender();
   }
 
   stop() {
     if (!this.playing) return;
-    clearTimeout(this._timer);
+    cancelAnimationFrame(this._timer);
     if (this.audio) this.audio.el.pause();
     this.playing = false;
     this._playCanvases = null;
@@ -1786,7 +1799,7 @@ export class DrawMode {
       ctx.drawImage(frames[seq[k]], 0, 0, w * opts.scale, h * opts.scale);
     };
     draw(0);
-    const stream = canvas.captureStream(30);
+    const stream = canvas.captureStream(clamp(Math.ceil(1000 / Math.min(...delays)), 30, 120));
     let actx = null, el = null;
     let total = cycle * (opts.loops === 'audio' ? 1 : +opts.loops || 1);
     if (opts.audio && this.audio) {

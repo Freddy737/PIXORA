@@ -85,10 +85,28 @@ export function encodeGIF(frames, w, h, { scale = 1, fps = 8, mode = 'loop', del
   // Repetir indefinidamente (extensión NETSCAPE2.0)
   out.bytes([0x21, 0xff, 0x0b]); out.str('NETSCAPE2.0'); out.bytes([0x03, 0x01, 0x00, 0x00, 0x00]);
 
-  const delay = Math.max(2, Math.round(100 / fps)); // centésimas de segundo
+  // Línea de tiempo: [fotograma, duración en centésimas]. Los navegadores
+  // ralentizan los GIF con retardos menores a 2 cs (20 ms), así que a más de
+  // 50 FPS se remuestrea a pasos de 20 ms conservando la velocidad real.
+  const seq = playSequence(frames.length, mode);
+  const ms = seq.map((fi) => (delays && delays[fi]) || 1000 / fps);
+  let timeline;
+  if (Math.min(...ms) >= 20) {
+    timeline = seq.map((fi, k) => [fi, Math.max(2, Math.round(ms[k] / 10))]);
+  } else {
+    timeline = [];
+    const total = ms.reduce((a, b) => a + b, 0);
+    let k = 0, acc = ms[0];
+    for (let t = 0; t < total - 0.5; t += 20) {
+      while (k < seq.length - 1 && t >= acc) acc += ms[++k];
+      const last = timeline[timeline.length - 1];
+      if (last && last[0] === seq[k]) last[1] += 2; else timeline.push([seq[k], 2]);
+    }
+    if (timeline.length > 1 && timeline[0][0] === timeline[timeline.length - 1][0]) timeline[0][1] += timeline.pop()[1];
+  }
   const minCode = Math.max(2, bits);
   const indices = new Uint8Array(W * H);
-  for (const fi of playSequence(frames.length, mode)) {
+  for (const [fi, cs] of timeline) {
     const f = frames[fi];
     // Índices escalados
     for (let y = 0; y < H; y++) {
@@ -101,7 +119,7 @@ export function encodeGIF(frames, w, h, { scale = 1, fps = 8, mode = 'loop', del
     // Extensión de control gráfico: retardo, transparencia y "restaurar fondo"
     out.bytes([0x21, 0xf9, 0x04, (2 << 2) | (hasTransparent ? 1 : 0)]);
     // Duración propia del fotograma (ms) o la general según los FPS
-    out.u16(delays && delays[fi] ? Math.max(2, Math.round(delays[fi] / 10)) : delay);
+    out.u16(cs);
     out.byte(hasTransparent ? transIdx : 0);
     out.byte(0);
     // Descriptor de imagen

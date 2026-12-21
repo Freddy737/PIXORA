@@ -205,7 +205,7 @@ export function deserializeDraw(obj) {
     cels = frames.map((f) => [f.slice()]);
   }
   const durs = frames.map((_, i) => (Array.isArray(obj.durs) ? Math.max(0, Math.min(10000, obj.durs[i] | 0)) : 0));
-  const fps = Math.min(30, Math.max(1, obj.fps | 0 || 8));
+  const fps = Math.min(120, Math.max(1, obj.fps | 0 || 8));
   return {
     type: 'draw', id: obj.id || null, name: obj.name || '', width: w, height: h,
     pixels: frames[0], frames, layers, cels, durs, fps, loop: obj.loop === 'pingpong' ? 'pingpong' : 'loop',
