@@ -63,6 +63,9 @@ jobs:
           KS: ${{ secrets.PIXORA_KEYSTORE_BASE64 }}
           PW: ${{ secrets.PIXORA_KEYSTORE_PASSWORD }}
         run: |
+          # Quita espacios o saltos de línea que se cuelan al copiar la contraseña
+          PW=$(printf '%s' "$PW" | tr -d ' \n\r\t')
+          echo "::add-mask::$PW"
           if [ -n "$KS" ]; then
             # Quita espacios o saltos de línea que se cuelan al copiar y pegar
             printf '%s' "$KS" | tr -d ' \n\r\t' | base64 -d > "$RUNNER_TEMP/upload.keystore" || { echo "::error::El secreto PIXORA_KEYSTORE_BASE64 no es base64 válido (¿se copió completo?)"; exit 1; }
@@ -71,6 +74,8 @@ jobs:
               exit 1
             fi
             echo "PIXORA_KEYSTORE=$RUNNER_TEMP/upload.keystore" >> "$GITHUB_ENV"
+            echo "PIXORA_KEYSTORE_PASSWORD=$PW" >> "$GITHUB_ENV"
+            echo "PIXORA_KEY_PASSWORD=$PW" >> "$GITHUB_ENV"
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
             echo "Sin secretos de firma: solo se genera el APK de prueba."
@@ -80,9 +85,7 @@ jobs:
         if: steps.firma.outputs.ok == 'true'
         working-directory: native/android
         env:
-          PIXORA_KEYSTORE_PASSWORD: ${{ secrets.PIXORA_KEYSTORE_PASSWORD }}
           PIXORA_KEY_ALIAS: pixora
-          PIXORA_KEY_PASSWORD: ${{ secrets.PIXORA_KEYSTORE_PASSWORD }}
         run: |
           set -o pipefail
           ./gradlew --no-daemon bundleRelease 2>&1 | tee "$RUNNER_TEMP/gradle.log" || {
