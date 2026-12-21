@@ -57,12 +57,12 @@ export function storageUsage() {
  * para que los proyectos sigan siendo compatibles con versiones anteriores.
  */
 import { sanitizeTimelapse } from './timelapse.js';
+import { compositeInto } from './layers.js';
 
 export function serializeDraw(doc) {
   const map = new Map();
   const palette = [];
-  const frames = doc.frames && doc.frames.length ? doc.frames : [doc.pixels];
-  const encoded = frames.map((px) => {
+  const enc = (px) => {
     const idx = new Int16Array(px.length);
     for (let i = 0; i < px.length; i++) {
       const c = px[i];
@@ -72,13 +72,23 @@ export function serializeDraw(doc) {
       idx[i] = k;
     }
     return rleEncode(idx);
-  });
-  const out = {
-    v: 2, type: 'draw', id: doc.id || null, name: doc.name || '',
-    width: doc.width, height: doc.height,
-    palette, data: encoded[0],
   };
-  if (encoded.length > 1) out.frames = encoded;
+  const frames = doc.frames && doc.frames.length ? doc.frames : [doc.pixels];
+  const multiLayer = Array.isArray(doc.layers) && doc.layers.length > 1 && Array.isArray(doc.cels);
+  const out = {
+    v: 3, type: 'draw', id: doc.id || null, name: doc.name || '',
+    width: doc.width, height: doc.height,
+    palette, data: enc(frames[0]),          // imagen combinada del 1.er fotograma (miniaturas)
+  };
+  if (multiLayer) {
+    // Con varias capas guardamos cada cel; la imagen combinada se recalcula al abrir
+    out.layers = doc.layers.map((l) => ({ name: l.name, visible: !!l.visible }));
+    out.cels = doc.cels.map((fc) => fc.map(enc));
+  } else if (frames.length > 1) {
+    out.frames = frames.map(enc);
+  }
+  if (Array.isArray(doc.layers) && doc.layers.length === 1 && doc.layers[0].name !== 'Capa 1') out.layers = [{ name: doc.layers[0].name, visible: true }];
+  if (doc.durs && doc.durs.some((d) => d > 0)) out.durs = doc.durs.map((d) => d | 0);
   if (doc.fps) out.fps = doc.fps;
   if (doc.loop) out.loop = doc.loop;
   if (doc.tl && doc.tl.steps.length) out.tl = doc.tl;   // grabación de speed art
@@ -89,17 +99,29 @@ export function deserializeDraw(obj) {
   const w = obj.width | 0, h = obj.height | 0;
   if (w < 1 || h < 1 || w > 512 || h > 512) throw new Error('Tamaño de lienzo no válido');
   const pal = (obj.palette || []).map((hx) => hexToInt(hx) || 0);
-  const list = Array.isArray(obj.frames) && obj.frames.length ? obj.frames.slice(0, 200) : [obj.data];
-  const frames = list.map((data) => {
+  const dec = (data) => {
     const idx = rleDecode(data, w * h);
     const px = new Uint32Array(w * h);
     for (let i = 0; i < idx.length; i++) px[i] = idx[i] >= 0 ? (pal[idx[i]] || 0) : 0;
     return px;
-  });
+  };
+  let layers = null, cels = null;
+  if (Array.isArray(obj.cels) && Array.isArray(obj.layers) && obj.layers.length) {
+    layers = obj.layers.slice(0, 32).map((l, i) => ({ name: String(l && l.name || `Capa ${i + 1}`).slice(0, 40), visible: !(l && l.visible === false) }));
+    cels = obj.cels.slice(0, 200).map((fc) => layers.map((_, l) => (fc && fc[l] ? dec(fc[l]) : new Uint32Array(w * h))));
+  }
+  const list = Array.isArray(obj.frames) && obj.frames.length ? obj.frames.slice(0, 200) : [obj.data];
+  const frames = cels ? cels.map((fc) => compositeInto(new Uint32Array(w * h), fc, layers)) : list.map(dec);
+  if (!cels) {
+    const name = Array.isArray(obj.layers) && obj.layers[0] && obj.layers[0].name ? String(obj.layers[0].name).slice(0, 40) : 'Capa 1';
+    layers = [{ name, visible: true }];
+    cels = frames.map((f) => [f.slice()]);
+  }
+  const durs = frames.map((_, i) => (Array.isArray(obj.durs) ? Math.max(0, Math.min(10000, obj.durs[i] | 0)) : 0));
   const fps = Math.min(30, Math.max(1, obj.fps | 0 || 8));
   return {
     type: 'draw', id: obj.id || null, name: obj.name || '', width: w, height: h,
-    pixels: frames[0], frames, fps, loop: obj.loop === 'pingpong' ? 'pingpong' : 'loop',
+    pixels: frames[0], frames, layers, cels, durs, fps, loop: obj.loop === 'pingpong' ? 'pingpong' : 'loop',
     tl: sanitizeTimelapse(obj.tl),
   };
 }

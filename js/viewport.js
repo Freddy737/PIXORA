@@ -118,10 +118,10 @@ export class PixelViewport {
   updateCursor(kind) {
     if (kind) this._cursorKind = kind;
     const c = this.host.classList;
-    c.remove('cursor-pan', 'cursor-panning', 'cursor-draw', 'cursor-picker');
+    c.remove('cursor-pan', 'cursor-panning', 'cursor-draw', 'cursor-picker', 'cursor-move');
     if (this.mode === 'pan') c.add('cursor-panning');
     else if (this.spaceHeld || (this.h.isPanTool && this.h.isPanTool())) c.add('cursor-pan');
-    else c.add(this._cursorKind === 'picker' ? 'cursor-picker' : 'cursor-draw');
+    else c.add(this._cursorKind === 'picker' ? 'cursor-picker' : this._cursorKind === 'move' ? 'cursor-move' : 'cursor-draw');
   }
 
   /** Pequeña animación sobre una celda recién pintada. */

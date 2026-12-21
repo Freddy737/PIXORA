@@ -107,7 +107,15 @@
           <button class="tool" data-tool="eraser" title="Borrador (E)"><svg class="ic"><use href="#i-eraser"/></svg><span>Borrar</span></button>
           <button class="tool" data-tool="fill" title="Relleno (F)"><svg class="ic"><use href="#i-bucket"/></svg><span>Relleno</span></button>
           <button class="tool" data-tool="picker" title="Cuentagotas (I)"><svg class="ic"><use href="#i-picker"/></svg><span>Gotero</span></button>
-          <button class="tool" data-tool="pan" title="Mover lienzo (H o mantener Espacio)"><svg class="ic"><use href="#i-hand"/></svg><span>Mover</span></button>
+          <button class="tool" data-tool="pan" title="Desplazar la vista (H o mantener Espacio)"><svg class="ic"><use href="#i-hand"/></svg><span>Mano</span></button>
+        </div>
+        <div class="tool-sep"></div>
+        <div class="tool-group">
+          <button class="tool" data-tool="select" title="Selección rectangular (M)"><svg class="ic"><use href="#i-select"/></svg><span>Selección</span></button>
+          <button class="tool" data-tool="move" title="Mover selección o capa (V · flechas: 1 píxel)"><svg class="ic"><use href="#i-move"/></svg><span>Mover</span></button>
+          <button class="tool" data-tool="line" title="Línea (L)"><svg class="ic"><use href="#i-line"/></svg><span>Línea</span></button>
+          <button class="tool" data-tool="rect" title="Rectángulo (R)"><svg class="ic"><use href="#i-rect"/></svg><span>Rect.</span></button>
+          <button class="tool" data-tool="ellipse" title="Elipse (C)"><svg class="ic"><use href="#i-ellipse"/></svg><span>Elipse</span></button>
         </div>
         <div class="tool-sep"></div>
         <div class="tool-group">
@@ -124,11 +132,24 @@
         <button class="tool mobile-only" id="draw-panel-toggle" title="Colores y opciones">
           <span class="current-swatch" id="draw-current-mobile"></span><span>Colores</span>
         </button>
+        <button class="tool mobile-only" id="draw-layers-toggle" title="Capas"><svg class="ic"><use href="#i-layers"/></svg><span>Capas</span></button>
       </aside>
 
       <div class="draw-center">
       <div class="stage-wrap">
         <div class="stage" id="draw-stage"></div>
+        <div class="sel-bar" id="sel-bar" hidden>
+          <span class="sel-info" id="sel-info"></span>
+          <button class="btn btn-icon" data-sel="copy" title="Copiar (Ctrl+C)"><svg class="ic"><use href="#i-copy"/></svg></button>
+          <button class="btn btn-icon" data-sel="cut" title="Cortar (Ctrl+X)"><svg class="ic"><use href="#i-cut"/></svg></button>
+          <button class="btn btn-icon" data-sel="paste" title="Pegar en el mismo lugar (Ctrl+V)"><svg class="ic"><use href="#i-paste"/></svg></button>
+          <button class="btn btn-icon" data-sel="flipH" title="Voltear horizontal"><svg class="ic"><use href="#i-mirror-x"/></svg></button>
+          <button class="btn btn-icon" data-sel="flipV" title="Voltear vertical"><svg class="ic"><use href="#i-mirror-y"/></svg></button>
+          <button class="btn btn-icon" data-sel="rotate" title="Rotar 90°"><svg class="ic"><use href="#i-rotate"/></svg></button>
+          <button class="btn btn-icon" data-sel="delete" title="Borrar contenido (Supr)"><svg class="ic"><use href="#i-trash"/></svg></button>
+          <button class="btn btn-icon" data-sel="all" title="Seleccionar todo (Ctrl+A)"><svg class="ic"><use href="#i-fit"/></svg></button>
+          <button class="btn btn-icon" data-sel="none" title="Quitar selección (Esc)"><svg class="ic"><use href="#i-close"/></svg></button>
+        </div>
         <div class="stage-hud">
           <span id="draw-coords">—</span>
           <span id="draw-size">32 × 32</span>
@@ -153,6 +174,15 @@
           </label>
           <button class="btn btn-icon" id="tl-loop" title="Modo de repetición: bucle"><svg class="ic"><use href="#i-loop"/></svg></button>
           <button class="btn btn-icon" id="tl-onion" title="Papel cebolla: ver fotograma anterior y siguiente (O)"><svg class="ic"><use href="#i-onion"/></svg></button>
+          <label class="tl-fps tl-dur" title="Duración de este fotograma">
+            <select id="tl-dur">
+              <option value="0">Auto</option><option value="40">40 ms</option><option value="60">60 ms</option><option value="80">80 ms</option>
+              <option value="100">100 ms</option><option value="120">120 ms</option><option value="150">150 ms</option><option value="200">200 ms</option>
+              <option value="250">250 ms</option><option value="300">300 ms</option><option value="400">400 ms</option><option value="500">500 ms</option>
+              <option value="750">750 ms</option><option value="1000">1 s</option><option value="1500">1,5 s</option><option value="2000">2 s</option>
+            </select>
+          </label>
+          <button class="btn btn-sm tl-layer" id="tl-layer" title="Capa activa (toca para ver las capas)"><svg class="ic"><use href="#i-layers"/></svg><span id="tl-layer-name">Capa 1</span></button>
         </div>
         <div class="tl-frames" id="tl-frames"></div>
         <div class="tl-actions">
@@ -167,6 +197,23 @@
 
       <aside class="side-panel" id="draw-panel" aria-label="Color y lienzo">
         <div class="sheet-handle mobile-only" id="draw-panel-close"><span></span></div>
+
+        <div class="panel-section" id="layers-section">
+          <h3 class="h-row">Capas
+            <span class="h-actions">
+              <button class="btn btn-sm btn-icon" id="layer-add" title="Nueva capa"><svg class="ic"><use href="#i-plus"/></svg></button>
+              <button class="btn btn-sm btn-icon" id="layer-dup" title="Duplicar capa"><svg class="ic"><use href="#i-copy"/></svg></button>
+              <button class="btn btn-sm btn-icon" id="layer-del" title="Eliminar capa"><svg class="ic"><use href="#i-trash"/></svg></button>
+            </span>
+          </h3>
+          <div class="layers-list" id="layers-list"></div>
+          <div class="layer-actions">
+            <button class="btn btn-sm" id="layer-up" title="Subir capa"><svg class="ic"><use href="#i-up"/></svg>Subir</button>
+            <button class="btn btn-sm" id="layer-down" title="Bajar capa"><svg class="ic"><use href="#i-down"/></svg>Bajar</button>
+            <button class="btn btn-sm" id="layer-merge" title="Combinar con la capa de abajo"><svg class="ic"><use href="#i-merge"/></svg>Combinar</button>
+            <button class="btn btn-sm btn-icon" id="layer-rename" title="Renombrar capa"><svg class="ic"><use href="#i-edit"/></svg></button>
+          </div>
+        </div>
 
         <div class="panel-section">
           <h3>Color</h3>
@@ -410,6 +457,20 @@
     <symbol id="i-open" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14L21 3"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z" fill="currentColor"/></symbol>
     <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4" height="15" rx="1" fill="currentColor"/><rect x="14" y="4.5" width="4" height="15" rx="1" fill="currentColor"/></symbol>
+    <symbol id="i-select" viewBox="0 0 24 24"><path d="M4 7V5a1 1 0 0 1 1-1h2M11 4h2M17 4h2a1 1 0 0 1 1 1v2M20 11v2M20 17v2a1 1 0 0 1-1 1h-2M13 20h-2M7 20H5a1 1 0 0 1-1-1v-2M4 13v-2"/></symbol>
+    <symbol id="i-move" viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/></symbol>
+    <symbol id="i-line" viewBox="0 0 24 24"><path d="M5 19L19 5"/><circle cx="5" cy="19" r="1.6" fill="currentColor"/><circle cx="19" cy="5" r="1.6" fill="currentColor"/></symbol>
+    <symbol id="i-rect" viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1"/></symbol>
+    <symbol id="i-ellipse" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8.5" ry="6.5"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 6.1A9.8 9.8 0 0 1 12 6c6.5 0 10 6 10 6a17 17 0 0 1-3.2 3.9M6.6 6.6C3.8 8.4 2 12 2 12s3.5 7 10 7a9.6 9.6 0 0 0 5.4-1.6"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
+    <symbol id="i-merge" viewBox="0 0 24 24"><path d="M7 4v5a5 5 0 0 0 5 5h0a5 5 0 0 1 5 5v1M17 4v5a5 5 0 0 1-5 5"/><path d="M14 18l3 3 3-3"/></symbol>
+    <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></symbol>
+    <symbol id="i-cut" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.1 8.1L20 20M8.1 15.9L20 4"/></symbol>
+    <symbol id="i-paste" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M9 11h6M9 15h4"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></symbol>
     <symbol id="i-loop" viewBox="0 0 24 24"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/></symbol>
     <symbol id="i-pingpong" viewBox="0 0 24 24"><path d="M4 8h16l-4-4M20 16H4l4 4"/></symbol>

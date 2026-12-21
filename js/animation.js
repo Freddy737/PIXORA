@@ -31,7 +31,7 @@ export function playSequence(n, mode) {
  * @param {{scale?:number, fps?:number, mode?:string}} opts
  * @returns {Blob} image/gif
  */
-export function encodeGIF(frames, w, h, { scale = 1, fps = 8, mode = 'loop' } = {}) {
+export function encodeGIF(frames, w, h, { scale = 1, fps = 8, mode = 'loop', delays = null } = {}) {
   // 1) Paleta global
   const counts = new Map();
   let hasTransparent = false;
@@ -100,7 +100,8 @@ export function encodeGIF(frames, w, h, { scale = 1, fps = 8, mode = 'loop' } = 
     }
     // Extensión de control gráfico: retardo, transparencia y "restaurar fondo"
     out.bytes([0x21, 0xf9, 0x04, (2 << 2) | (hasTransparent ? 1 : 0)]);
-    out.u16(delay);
+    // Duración propia del fotograma (ms) o la general según los FPS
+    out.u16(delays && delays[fi] ? Math.max(2, Math.round(delays[fi] / 10)) : delay);
     out.byte(hasTransparent ? transIdx : 0);
     out.byte(0);
     // Descriptor de imagen

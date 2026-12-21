@@ -131,3 +131,11 @@ pixora/
 ## Speed art
 
 PIXORA graba cada trazo automáticamente (en Dibujo libre y en Color por número). En **Descargar → Speed art** puedes ver tu dibujo en cámara rápida, con el tiempo real de dibujo, y descargarlo como video (MP4 o WebM según el navegador) o como GIF. La grabación se guarda con el proyecto y viaja en el JSON compartido.
+
+## Herramientas de animación
+
+- **Capas**: añadir, duplicar, ocultar, reordenar, renombrar y combinar. Cada fotograma guarda su propio contenido por capa.
+- **Selección y Mover** (M / V): selecciona un área y arrástrala; las flechas mueven 1 píxel. Copiar, cortar y pegar (Ctrl+C/X/V) entre fotogramas y capas, voltear y rotar 90°.
+- **Formas**: línea (L), rectángulo (R) y elipse (C), con el tamaño de pincel y el espejo.
+- **Duración por fotograma**: cada fotograma puede durar distinto (también en el GIF exportado).
+- Lienzos de hasta 512×512.
