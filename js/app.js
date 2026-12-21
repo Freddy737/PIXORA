@@ -6,7 +6,7 @@
 import { DrawMode } from './drawMode.js';
 import { CbnMode } from './cbnMode.js';
 import { Projects, deserializeAny, loadJSON, saveJSON, storageUsage, initStorage } from './storage.js';
-import { toast, setupMenu, showDialog, confirmDialog, promptDialog, escapeHtml } from './ui.js';
+import { toast, setupMenu, showDialog, confirmDialog, promptDialog, escapeHtml, closeDialog } from './ui.js';
 import { thumbnailCanvas } from './exporter.js';
 import { downloadBlob, sanitizeFilename, formatDate, isTypingTarget, isNativeApp } from './utils.js';
 
@@ -57,6 +57,25 @@ class App {
     h.classList.remove('out');
     h.hidden = false;
     this.homeOpen = true;
+  }
+
+  /** Acción del botón «Atrás». Devuelve false si no queda nada que cerrar. */
+  _handleBack() {
+    const openDlg = [...document.querySelectorAll('dialog[open]')].pop();
+    if (openDlg) {
+      if (openDlg.id === 'app-dialog') closeDialog(null); else openDlg.close();
+      return true;
+    }
+    const menu = [...document.querySelectorAll('.menu')].find((m) => !m.hidden);
+    if (menu) { menu.hidden = true; return true; }
+    if ($('#draw-panel')?.classList.contains('open')) { this.draw._closeSheet(); return true; }
+    if (!this.homeOpen) {
+      if (this.draw.playing) this.draw.stop();
+      this.draw.flush(); this.cbn.flush();
+      this.showHome();
+      return true;
+    }
+    return false;
   }
 
   hideHome() {
@@ -375,7 +394,13 @@ class App {
     window.addEventListener('appinstalled', () => { $('#menu-install').hidden = true; toast('¡Aplicación instalada!', 'ok'); });
 
     window.addEventListener('pixora:native-error', (e) => toast(e.detail, 'error'));
-    if (isNativeApp()) document.documentElement.classList.add('native-app');
+    if (isNativeApp()) {
+      document.documentElement.classList.add('native-app');
+      // Botón «Atrás» de Android: cierra lo que esté abierto, vuelve al menú
+      // de inicio y, solo desde el menú, manda la app a segundo plano.
+      const NativeApp = window.Capacitor.Plugins.App;
+      if (NativeApp) NativeApp.addListener('backButton', () => { if (!this._handleBack()) NativeApp.minimizeApp(); });
+    }
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol) && !isNativeApp()) {
       navigator.serviceWorker.register('sw.js').catch((err) => console.info('Service worker no registrado:', err && err.message));
       // Cuando se instala una versión nueva, recargamos una vez para usarla completa.

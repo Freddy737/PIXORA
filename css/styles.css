@@ -57,7 +57,7 @@ body {
   color: var(--text);
   background: var(--bg);
   display: grid;
-  grid-template-rows: var(--topbar-h) 1fr;
+  grid-template-rows: calc(var(--topbar-h) + env(safe-area-inset-top, 0px)) 1fr;
   height: 100dvh;
   overflow: hidden;
   -webkit-tap-highlight-color: transparent;
@@ -115,6 +115,7 @@ button { cursor: pointer; }
 .topbar {
   display: flex; align-items: center; gap: 12px;
   padding: 0 12px;
+  padding-top: env(safe-area-inset-top, 0px);
   padding-left: max(12px, env(safe-area-inset-left));
   padding-right: max(12px, env(safe-area-inset-right));
   background: var(--bg-2);
@@ -485,7 +486,7 @@ kbd { font-family: ui-monospace, monospace; font-size: 12px; background: var(--s
 .g-empty { grid-column: 1 / -1; text-align: center; padding: 40px 10px; color: var(--muted); }
 
 /* Toasts */
-.toasts { position: fixed; left: 50%; top: calc(var(--topbar-h) + 12px); transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; z-index: 1000; pointer-events: none; width: max-content; max-width: calc(100vw - 24px); }
+.toasts { position: fixed; left: 50%; top: calc(var(--topbar-h) + env(safe-area-inset-top, 0px) + 12px); transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; z-index: 1000; pointer-events: none; width: max-content; max-width: calc(100vw - 24px); }
 .toast {
   background: var(--surface); color: var(--text); border: 1px solid var(--border);
   padding: 10px 16px; border-radius: 10px; box-shadow: var(--shadow); font-weight: 500;
