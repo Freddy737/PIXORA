@@ -1,7 +1,7 @@
 # Compila PIXORA para Android (Google Play) con Capacitor.
 # - Siempre genera un APK de prueba (debug) que se puede instalar en cualquier Android.
 # - Si existen los secretos de firma, genera además el .aab firmado para subir a Google Play.
-#   Secretos: PIXORA_KEYSTORE_BASE64, PIXORA_KEYSTORE_PASSWORD, PIXORA_KEY_ALIAS, PIXORA_KEY_PASSWORD
+#   Secretos: PIXORA_KEYSTORE_BASE64 (la llave de subida en base64) y PIXORA_KEYSTORE_PASSWORD.
 name: Android
 
 on:
@@ -75,8 +75,8 @@ jobs:
         working-directory: native/android
         env:
           PIXORA_KEYSTORE_PASSWORD: ${{ secrets.PIXORA_KEYSTORE_PASSWORD }}
-          PIXORA_KEY_ALIAS: ${{ secrets.PIXORA_KEY_ALIAS }}
-          PIXORA_KEY_PASSWORD: ${{ secrets.PIXORA_KEY_PASSWORD }}
+          PIXORA_KEY_ALIAS: pixora
+          PIXORA_KEY_PASSWORD: ${{ secrets.PIXORA_KEYSTORE_PASSWORD }}
         run: ./gradlew --no-daemon bundleRelease
 
       - uses: actions/upload-artifact@v4

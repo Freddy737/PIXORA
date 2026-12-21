@@ -3,3 +3,4 @@ www/
 android/app/release/
 *.keystore
 *.jks
+*.p12
