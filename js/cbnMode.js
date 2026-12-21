@@ -20,6 +20,8 @@ import {
   loadImageFromFile, sanitizeFilename, canvasToBlob, downloadBlob,
 } from './utils.js';
 import { loadJSON, saveJSON, serializeCbn, deserializeCbn, Projects } from './storage.js';
+import { TimelapseRecorder, emptyTimelapse } from './timelapse.js';
+import { openSpeedArt } from './speedart.js';
 import { confirmDialog, promptDialog, toast } from './ui.js';
 import { gridSizeFor, pixelate, quantize, denoise, compactPalette, MAX_GRID } from './imageProcessing.js';
 import { cbnTemplateCanvas, cbnColoredCanvas, cbnLegendCanvas, cbnSheetCanvas, numberFontSize, font, pixelsToCanvas } from './exporter.js';
@@ -189,6 +191,9 @@ export class CbnMode {
     this._buildLegend();
     this._rebuildLayer();
     this.viewport.setWorld(cols, rows);
+    // Speed art: graba el progreso de pintado
+    if (!doc.tl) doc.tl = emptyTimelapse();
+    this.tl = new TimelapseRecorder(doc.tl, () => [this.doc.painted], () => new Int16Array(cols * rows).fill(-1), 1);
     this._updateUndoUI();
     this._updateProgressUI();
     this.dirty = false;
@@ -322,6 +327,7 @@ export class CbnMode {
     this.dirty = true;
     this._updateUndoUI();
     this._updateProgressUI();
+    this.tl.record();
     this.saveSession();
     this._celebrate(prevDone);
   }
@@ -624,6 +630,7 @@ export class CbnMode {
     if (!this.doc) return [{ title: 'Color por número' }, { label: 'Crea una plantilla primero', sub: 'Sube una imagen para empezar', icon: 'i-image', run: () => {} }];
     return [
       { title: 'Color por número' },
+      { label: 'Speed art (video)…', sub: 'Mira y comparte cómo lo coloreaste', icon: 'i-play', run: () => this.openSpeedArt() },
       { label: 'Plantilla en blanco con números', sub: 'PNG para imprimir y colorear', icon: 'i-hash', run: () => this._dl(cbnTemplateCanvas(this.doc, { margin: 2 }), 'plantilla') },
       { label: 'Versión coloreada', sub: 'PNG con la solución pixel art', icon: 'i-image', run: () => this._dl(cbnColoredCanvas(this.doc), 'coloreada') },
       { label: 'Leyenda de colores', sub: 'PNG con números y códigos HEX', icon: 'i-grid', run: () => this._dl(cbnLegendCanvas(this.doc), 'leyenda') },
@@ -631,6 +638,22 @@ export class CbnMode {
       { label: 'Mi progreso', sub: 'Plantilla con lo que llevas coloreado', icon: 'i-brush', run: () => this._dl(cbnTemplateCanvas(this.doc, { withProgress: true, margin: 2 }), 'progreso') },
       { label: 'Proyecto (JSON)', sub: 'Para compartir o importar', icon: 'i-share', run: () => this.app.exportJSON() },
     ];
+  }
+
+  /** Reproducción en cámara rápida de cómo se coloreó la hoja. */
+  openSpeedArt() {
+    this.tl.record();
+    const { cols, rows, target, palette } = this.doc;
+    const out = new Uint32Array(cols * rows);
+    openSpeedArt({
+      name: this.doc.name || 'Color por número', width: cols, height: rows, tl: this.doc.tl, offset: 1, grid: true,
+      blank: () => new Int16Array(cols * rows).fill(-1),
+      toPixels: (state) => {
+        const p = state[0];
+        for (let i = 0; i < out.length; i++) out[i] = target[i] < 0 ? 0 : (p[i] >= 0 ? palette[p[i]] : PAPER);
+        return out;
+      },
+    });
   }
 
   async _dl(canvas, suffix) {
@@ -662,6 +685,7 @@ export class CbnMode {
    * Sesión
    * ========================================================= */
   _saveSession() {
+    if (this.tl && this.doc) this.tl.record();
     const ok = saveJSON('session:cbn', {
       doc: this.doc ? serializeCbn(this.doc) : null,
       dirty: !!this.dirty,

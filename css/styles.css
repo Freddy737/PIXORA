@@ -566,3 +566,14 @@ kbd { font-family: ui-monospace, monospace; font-size: 12px; background: var(--s
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ---------- Speed art ---------- */
+.speedart { display: flex; flex-direction: column; gap: 12px; }
+.sa-preview { display: flex; justify-content: center; background: #0f0d18; border-radius: 12px; overflow: hidden; }
+.sa-canvas { width: auto; height: auto; max-width: 100%; max-height: min(52vh, 460px); aspect-ratio: 4 / 5; display: block; }
+.sa-stats { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 0.9rem; color: var(--muted, #aaa); }
+.sa-stats b { color: var(--text, #fff); }
+.sa-row { display: flex; gap: 10px; align-items: flex-end; }
+.sa-row .field { flex: 1; margin: 0; }
+.sa-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+#sa-status { min-height: 1.2em; margin: 0; }

@@ -127,3 +127,7 @@ pixora/
   compresión RLE, así caben muchos proyectos en el límite de localStorage
   (≈5 MB). Si se llena, la app avisa.
 - **Exportación nítida**: escalas enteras y `imageSmoothingEnabled = false`.
+
+## Speed art
+
+PIXORA graba cada trazo automáticamente (en Dibujo libre y en Color por número). En **Descargar → Speed art** puedes ver tu dibujo en cámara rápida, con el tiempo real de dibujo, y descargarlo como video (MP4 o WebM según el navegador) o como GIF. La grabación se guarda con el proyecto y viaja en el JSON compartido.

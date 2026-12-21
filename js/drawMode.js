@@ -13,6 +13,8 @@ import { showDialog, confirmDialog, promptDialog, toast } from './ui.js';
 import { pixelsToCanvas } from './exporter.js';
 import { pixelate } from './imageProcessing.js';
 import { encodeGIF, spriteSheetCanvas, playSequence } from './animation.js';
+import { TimelapseRecorder, emptyTimelapse } from './timelapse.js';
+import { openSpeedArt } from './speedart.js';
 
 const $ = (s) => document.querySelector(s);
 const MAX_SIZE = 256;
@@ -98,6 +100,10 @@ export class DrawMode {
     this._refreshImage();
     if (!keepHistory) this.history.clear();
     this.dirty = false;
+    // Speed art: graba cada cambio del lienzo para reproducirlo después
+    if (!doc.tl) doc.tl = emptyTimelapse();
+    const n = doc.width * doc.height;
+    this.tl = new TimelapseRecorder(doc.tl, () => this.doc.frames, () => new Uint32Array(n));
     this.viewport.setWorld(doc.width, doc.height);
     $('#draw-size').textContent = `${doc.width} × ${doc.height}`;
     this._updateProjectLabel();
@@ -262,6 +268,7 @@ export class DrawMode {
     this._updateUndoUI();
     this._updateThumb(this.cur);
     this.viewport.requestRender();
+    this.tl.record();
     this.saveSession();
   }
 
@@ -303,6 +310,7 @@ export class DrawMode {
     this._onionCache = null;
     this._refreshImage();
     this._updateUndoUI();
+    this.tl.record();
     this.saveSession();
   }
 
@@ -336,6 +344,7 @@ export class DrawMode {
     this._buildTimeline();
     this.selectFrame(next, { silent: true });
     this._updateUndoUI();
+    this.tl.record();
     this.saveSession();
   }
 
@@ -798,6 +807,7 @@ export class DrawMode {
   downloadItems() {
     const n = this.doc.frames.length;
     const items = [{ title: 'Dibujo' }];
+    items.push({ label: 'Speed art (video)…', sub: 'Mira y comparte cómo hiciste tu dibujo', icon: 'i-play', run: () => this.openSpeedArt() });
     if (n > 1) {
       items.push(
         { label: 'GIF animado…', sub: `${n} fotogramas a ${this.doc.fps} FPS`, icon: 'i-film', run: () => this.askExportAnim('gif') },
@@ -810,6 +820,19 @@ export class DrawMode {
       { label: 'Proyecto (JSON)', sub: 'Para compartir o importar', icon: 'i-share', run: () => this.app.exportJSON() },
     );
     return items;
+  }
+
+  /** Abre la reproducción en cámara rápida del proceso de dibujo. */
+  openSpeedArt() {
+    this.stop();
+    this.tl.record();
+    const { width, height } = this.doc;
+    const n = width * height;
+    openSpeedArt({
+      name: this.doc.name || 'Dibujo', width, height, tl: this.doc.tl, offset: 0,
+      blank: () => new Uint32Array(n),
+      toPixels: (state, f) => state[f] || state[0],
+    });
   }
 
   /** Exporta la animación como GIF o como hoja de sprites. */
@@ -880,6 +903,7 @@ export class DrawMode {
    * Sesión (autoguardado para no perder nada al recargar)
    * ========================================================= */
   _saveSession() {
+    if (this.tl && !this.stroke) this.tl.record();
     const ok = saveJSON('session:draw', {
       doc: serializeDraw(this.doc),
       dirty: this.dirty,

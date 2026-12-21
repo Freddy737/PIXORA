@@ -56,6 +56,8 @@ export function storageUsage() {
  * Con animación, "frames" guarda cada fotograma; "data" mantiene el primero
  * para que los proyectos sigan siendo compatibles con versiones anteriores.
  */
+import { sanitizeTimelapse } from './timelapse.js';
+
 export function serializeDraw(doc) {
   const map = new Map();
   const palette = [];
@@ -79,6 +81,7 @@ export function serializeDraw(doc) {
   if (encoded.length > 1) out.frames = encoded;
   if (doc.fps) out.fps = doc.fps;
   if (doc.loop) out.loop = doc.loop;
+  if (doc.tl && doc.tl.steps.length) out.tl = doc.tl;   // grabación de speed art
   return out;
 }
 
@@ -97,6 +100,7 @@ export function deserializeDraw(obj) {
   return {
     type: 'draw', id: obj.id || null, name: obj.name || '', width: w, height: h,
     pixels: frames[0], frames, fps, loop: obj.loop === 'pingpong' ? 'pingpong' : 'loop',
+    tl: sanitizeTimelapse(obj.tl),
   };
 }
 
@@ -108,6 +112,7 @@ export function serializeCbn(doc) {
     palette: doc.palette.map(intToHex),
     target: rleEncode(doc.target),
     painted: rleEncode(doc.painted),
+    ...(doc.tl && doc.tl.steps.length ? { tl: doc.tl } : {}),
   };
 }
 
@@ -122,6 +127,7 @@ export function deserializeCbn(obj) {
     type: 'cbn', id: obj.id || null, name: obj.name || '', cols, rows, palette,
     target: clampIdx(rleDecode(obj.target, n)),
     painted: clampIdx(rleDecode(obj.painted, n)),
+    tl: sanitizeTimelapse(obj.tl),
   };
 }
 
