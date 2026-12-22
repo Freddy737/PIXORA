@@ -58,7 +58,7 @@
         </button>
         <div class="menu menu-right" id="menu-more" role="menu" hidden>
           <button role="menuitem" data-action="theme"><svg class="ic"><use href="#i-moon"/></svg><span id="theme-label">Modo claro</span></button>
-          <button role="menuitem" data-action="import-json"><svg class="ic"><use href="#i-upload"/></svg>Abrir archivo .pixora</button>
+          <button role="menuitem" data-action="import-json"><svg class="ic"><use href="#i-upload"/></svg>Abrir archivo .pixora o .aseprite</button>
           <button role="menuitem" data-action="export-json"><svg class="ic"><use href="#i-share"/></svg>Guardar como archivo .pixora</button>
           <button role="menuitem" data-action="shortcuts"><svg class="ic"><use href="#i-keyboard"/></svg>Atajos de teclado</button>
           <button role="menuitem" data-action="install" id="menu-install" hidden><svg class="ic"><use href="#i-install"/></svg>Instalar aplicación</button>
@@ -130,6 +130,7 @@
           <button class="tool toggle active" id="draw-grid" title="Mostrar/ocultar cuadrícula (G)"><svg class="ic"><use href="#i-gridlines"/></svg><span>Cuadrícula</span></button>
           <button class="tool toggle" id="draw-mirror-x" title="Espejo horizontal (X)"><svg class="ic"><use href="#i-mirror-x"/></svg><span>Espejo H</span></button>
           <button class="tool toggle" id="draw-mirror-y" title="Espejo vertical (Y)"><svg class="ic"><use href="#i-mirror-y"/></svg><span>Espejo V</span></button>
+          <button class="tool toggle" id="draw-tile-preview" title="Vista repetida de mosaicos" hidden><svg class="ic"><use href="#i-grid"/></svg><span>Mosaico</span></button>
         </div>
         <div class="tool-sep mobile-only"></div>
         <button class="tool mobile-only" id="draw-panel-toggle" title="Colores y opciones">
@@ -222,6 +223,15 @@
             <input type="range" id="layer-opacity" min="0" max="100" step="1" value="100" />
             <b id="layer-opacity-val">100%</b>
           </label>
+          <label class="range-row" title="Modo de fusión de la capa activa">
+            <span>Fusión</span>
+            <select id="layer-blend"></select>
+          </label>
+          <div class="layer-ref-row">
+            <label class="check" title="Se ve mientras dibujas, pero no sale en lo que exportas"><input type="checkbox" id="layer-ref" /> <span>Capa de referencia</span></label>
+            <button class="btn btn-sm" id="layer-ref-img" title="Cargar una imagen como referencia para calcar"><svg class="ic"><use href="#i-image"/></svg>Imagen…</button>
+          </div>
+          <input type="file" id="layer-ref-file" accept="image/*" hidden />
         </div>
 
         <div class="panel-section" id="audio-section">
@@ -259,6 +269,21 @@
           <div class="palette" id="draw-palette"></div>
         </div>
 
+        <div class="panel-section" id="idx-section">
+          <h3>Modo indexado</h3>
+          <label class="check"><input type="checkbox" id="idx-toggle" /> <span>Paleta fija: cambia un color y se actualiza todo el dibujo</span></label>
+          <div id="idx-body" hidden>
+            <div class="palette" id="idx-palette"></div>
+            <p class="small muted" id="idx-count"></p>
+            <div class="pal-actions">
+              <button class="btn btn-sm" id="idx-add" title="Añadir el color actual a la paleta"><svg class="ic"><use href="#i-plus"/></svg>Añadir</button>
+              <button class="btn btn-sm" id="idx-edit" title="Cambiar el color seleccionado en todo el dibujo"><svg class="ic"><use href="#i-edit"/></svg>Cambiar color</button>
+              <button class="btn btn-sm" id="idx-swap" title="Cargar otra paleta: el color 1 pasa a ser el nuevo 1, el 2 el nuevo 2…"><svg class="ic"><use href="#i-upload"/></svg>Cambiar paleta…</button>
+            </div>
+            <input type="file" id="idx-file" hidden />
+          </div>
+        </div>
+
         <div class="panel-section">
           <h3 class="h-row">Mis colores
             <span class="h-actions">
@@ -284,6 +309,20 @@
             <button data-size="4">4</button>
             <button data-size="6">6</button>
           </div>
+          <div class="shade-row"><span class="small muted">Forma</span>
+            <div class="segmented" id="draw-brush-shape">
+              <button data-shape="square" class="active">Cuadrado</button>
+              <button data-shape="circle">Círculo</button>
+            </div>
+          </div>
+          <h3 class="h-row" style="margin-top:12px">Pinceles personalizados
+            <span class="h-actions">
+              <button class="btn btn-sm" id="brush-from-sel" title="Crear un pincel con la zona seleccionada"><svg class="ic"><use href="#i-select"/></svg>Desde selección</button>
+              <button class="btn btn-sm btn-icon" id="brush-del" title="Borrar el pincel activo"><svg class="ic"><use href="#i-trash"/></svg></button>
+            </span>
+          </h3>
+          <div class="brush-list" id="draw-brushes"></div>
+          <label class="check"><input type="checkbox" id="brush-mono" /> <span>Pintar el pincel con el color actual</span></label>
           <label class="check"><input type="checkbox" id="draw-pixel-perfect" checked /> <span>Pixel perfect (líneas limpias, sin esquinas dobles)</span></label>
           <label class="check"><input type="checkbox" id="draw-pressure" checked /> <span>Presión del lápiz cambia el grosor</span></label>
           <div class="shade-row"><span class="small muted">Sombreado</span>
@@ -299,10 +338,12 @@
           <div class="btn-col">
             <button class="btn" id="draw-new"><svg class="ic"><use href="#i-file"/></svg>Nuevo lienzo…</button>
             <button class="btn" id="draw-import"><svg class="ic"><use href="#i-image"/></svg>Importar PNG…</button>
+            <button class="btn" id="draw-tiles"><svg class="ic"><use href="#i-grid"/></svg>Modo mosaico (tilemap)…</button>
             <button class="btn" id="draw-replace-color"><svg class="ic"><use href="#i-bucket"/></svg>Reemplazar color…</button>
             <button class="btn btn-danger-ghost" id="draw-clear"><svg class="ic"><use href="#i-trash"/></svg>Limpiar lienzo</button>
           </div>
           <input type="file" id="draw-import-file" accept="image/png,image/gif,image/webp,image/jpeg" hidden />
+          <p class="muted small" id="draw-tile-info"></p>
           <p class="muted small" id="draw-project-name"></p>
         </div>
       </aside>

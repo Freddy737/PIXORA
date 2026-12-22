@@ -159,7 +159,7 @@ export function serializeDraw(doc) {
     return rleEncode(idx);
   };
   const frames = doc.frames && doc.frames.length ? doc.frames : [doc.pixels];
-  const multiLayer = Array.isArray(doc.layers) && Array.isArray(doc.cels) && (doc.layers.length > 1 || doc.layers.some((l) => (l.opacity !== undefined && l.opacity < 1) || !l.visible));
+  const multiLayer = Array.isArray(doc.layers) && Array.isArray(doc.cels) && (doc.layers.length > 1 || doc.layers.some((l) => (l.opacity !== undefined && l.opacity < 1) || !l.visible || l.ref || (l.blend && l.blend !== 'normal')));
   const out = {
     v: 3, type: 'draw', id: doc.id || null, name: doc.name || '',
     width: doc.width, height: doc.height,
@@ -167,7 +167,7 @@ export function serializeDraw(doc) {
   };
   if (multiLayer) {
     // Con varias capas guardamos cada cel; la imagen combinada se recalcula al abrir
-    out.layers = doc.layers.map((l) => ({ name: l.name, visible: !!l.visible, ...(l.opacity !== undefined && l.opacity < 1 ? { opacity: +l.opacity.toFixed(3) } : {}) }));
+    out.layers = doc.layers.map((l) => ({ name: l.name, visible: !!l.visible, ...(l.opacity !== undefined && l.opacity < 1 ? { opacity: +l.opacity.toFixed(3) } : {}), ...(l.blend && l.blend !== 'normal' ? { blend: l.blend } : {}), ...(l.ref ? { ref: true } : {}) }));
     out.cels = doc.cels.map((fc) => fc.map(enc));
   } else if (frames.length > 1) {
     out.frames = frames.map(enc);
@@ -177,6 +177,8 @@ export function serializeDraw(doc) {
   if (doc.tags && doc.tags.length) out.tags = doc.tags;
   if (doc.audioId) { out.audioId = doc.audioId; out.audioName = doc.audioName || ''; }
   if (doc.fps) out.fps = doc.fps;
+  if (doc.ipal && doc.ipal.length) out.ipal = doc.ipal.map(intToHex);
+  if (doc.tile) out.tile = { w: doc.tile.w, h: doc.tile.h };
   if (doc.loop) out.loop = doc.loop;
   if (doc.tl && doc.tl.steps.length) out.tl = doc.tl;   // grabación de speed art
   return out;
@@ -184,7 +186,7 @@ export function serializeDraw(doc) {
 
 export function deserializeDraw(obj) {
   const w = obj.width | 0, h = obj.height | 0;
-  if (w < 1 || h < 1 || w > 512 || h > 512) throw new Error('Tamaño de lienzo no válido');
+  if (w < 1 || h < 1 || w > 1024 || h > 1024) throw new Error('Tamaño de lienzo no válido');
   const pal = (obj.palette || []).map((hx) => hexToInt(hx) || 0);
   const dec = (data) => {
     const idx = rleDecode(data, w * h);
@@ -194,7 +196,7 @@ export function deserializeDraw(obj) {
   };
   let layers = null, cels = null;
   if (Array.isArray(obj.cels) && Array.isArray(obj.layers) && obj.layers.length) {
-    layers = obj.layers.slice(0, 32).map((l, i) => ({ name: String(l && l.name || `Capa ${i + 1}`).slice(0, 40), visible: !(l && l.visible === false), opacity: l && l.opacity !== undefined ? Math.max(0, Math.min(1, +l.opacity || 0)) : 1 }));
+    layers = obj.layers.slice(0, 32).map((l, i) => ({ name: String(l && l.name || `Capa ${i + 1}`).slice(0, 40), visible: !(l && l.visible === false), opacity: l && l.opacity !== undefined ? Math.max(0, Math.min(1, +l.opacity || 0)) : 1, ...(l && typeof l.blend === 'string' ? { blend: l.blend } : {}), ref: !!(l && l.ref) }));
     cels = obj.cels.slice(0, 200).map((fc) => layers.map((_, l) => (fc && fc[l] ? dec(fc[l]) : new Uint32Array(w * h))));
   }
   const list = Array.isArray(obj.frames) && obj.frames.length ? obj.frames.slice(0, 200) : [obj.data];
@@ -213,6 +215,8 @@ export function deserializeDraw(obj) {
     audioId: typeof obj.audioId === 'string' ? obj.audioId.slice(0, 40) : null,
     audioName: typeof obj.audioName === 'string' ? obj.audioName.slice(0, 80) : '',
     tl: sanitizeTimelapse(obj.tl),
+    ipal: Array.isArray(obj.ipal) ? obj.ipal.slice(0, 256).map((hx) => hexToInt(hx)).filter((c) => c !== null) : null,
+    tile: obj.tile && (obj.tile.w | 0) > 0 && (obj.tile.h | 0) > 0 ? { w: obj.tile.w | 0, h: obj.tile.h | 0 } : null,
   };
 }
 

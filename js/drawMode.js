@@ -15,11 +15,17 @@ import { pixelate } from './imageProcessing.js';
 import { encodeGIF, spriteSheetCanvas, playSequence } from './animation.js';
 import { TimelapseRecorder, emptyTimelapse } from './timelapse.js';
 import { openSpeedArt, pickMime } from './speedart.js';
-import { compositeInto, compositePixel, ensureLayers, TAG_COLORS } from './layers.js';
+import { compositeInto, compositePixel, ensureLayers, TAG_COLORS, BLEND_MODES, blendPixel, referenceInto } from './layers.js';
+import { exportAseprite, importAseprite } from './aseprite.js';
 
 const $ = (s) => document.querySelector(s);
-const MAX_SIZE = 512;
-const MAX_LAYERS = 16;
+const MAX_SIZE = 1024;
+const MAX_LAYERS = 32;
+// Límite de memoria: píxeles totales (fotogramas × capas × ancho × alto)
+const MAX_TOTAL_PX = 48e6;
+// Memoria máxima para deshacer (bytes aproximados)
+const MAX_HISTORY_BYTES = 256e6;
+const MAX_BRUSHES = 12;
 const DUR_OPTIONS = [0, 8, 17, 25, 33, 40, 60, 80, 100, 120, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000];
 const MAX_FRAMES = 120;
 
@@ -48,6 +54,12 @@ export class DrawMode {
     this.clip = null;        // portapapeles interno {x, y, w, h, px}
     this.onion = false;      // papel cebolla
     this.playing = false;
+    this.brushShape = 'square';                 // forma del pincel: cuadrado o círculo
+    this.stamp = null;                          // pincel personalizado {w, h, px}
+    this.stampMono = false;                     // pintar el pincel con el color actual
+    this.brushes = (loadJSON('brushes', []) || []).filter((b) => b && b.w > 0 && b.h > 0 && Array.isArray(b.px) && b.px.length === b.w * b.h);
+    this.tilePreview = false;                   // vista repetida 3×3 (mosaicos sin costuras)
+    this.tileSnap = true;                       // la selección se ajusta a los mosaicos
     this.saveSession = debounce(() => this._saveSession(), 500);
 
     this.viewport = new PixelViewport($('#draw-stage'), {
@@ -64,6 +76,7 @@ export class DrawMode {
     this._bindUI();
     this._buildPalette();
     this._buildCustomPalette();
+    this._buildBrushes();
 
     // Restaurar el trabajo en curso (o crear un lienzo de 32×32)
     const s = loadJSON('session:draw');
@@ -83,6 +96,10 @@ export class DrawMode {
           this.pressure = s.ui.pressure !== false;
           this.shadeDir = s.ui.shadeDir === 1 ? 1 : -1;
           this.audioMuted = !!s.ui.audioMuted;
+          this.brushShape = s.ui.brushShape === 'circle' ? 'circle' : 'square';
+          this.stampMono = !!s.ui.stampMono;
+          this.tilePreview = !!s.ui.tilePreview;
+          this.tileSnap = s.ui.tileSnap !== false;
         }
         this.dirty = !!s.dirty;
         restored = true;
@@ -133,6 +150,8 @@ export class DrawMode {
     this._loadAudio();
     this._buildTimeline();
     this._buildLayers();
+    this._buildIndexed();
+    this._updateTileUI();
     this._updateSelBar();
     this.saveSession();
   }
@@ -203,7 +222,7 @@ export class DrawMode {
 
   _allState() {
     const d = this.doc;
-    return { t: 'all', cels: d.cels.map((fc) => fc.map((c) => c.slice())), layers: d.layers.map((l) => ({ ...l })), durs: d.durs.slice(), tags: d.tags.map((t) => ({ ...t })), cur: this.cur, layer: this.layer };
+    return { t: 'all', cels: d.cels.map((fc) => fc.map((c) => c.slice())), layers: d.layers.map((l) => ({ ...l })), durs: d.durs.slice(), tags: d.tags.map((t) => ({ ...t })), ipal: d.ipal ? d.ipal.slice() : null, cur: this.cur, layer: this.layer };
   }
 
   /** Recalcula la imagen combinada de un fotograma. */
@@ -229,6 +248,7 @@ export class DrawMode {
   }
 
   _refreshImage() {
+    this._refValid = false;
     pixelsToImageData(this.doc.pixels, this.doc.width, this.doc.height, this.imgData);
     this.imgDirty = true;
     this.viewport.requestRender();
@@ -237,11 +257,13 @@ export class DrawMode {
   /** Cambia un píxel actualizando también el ImageData (rápido, sin recorrer todo). */
   _set(x, y, c) {
     const { width: w, height: h } = this.doc;
+    if (this.tilePreview && this.doc.tile) { x = ((x % w) + w) % w; y = ((y % h) + h) % h; }
     if (x < 0 || y < 0 || x >= w || y >= h) return false;
     const i = y * w + x;
     const cel = this.cel();
     if (cel[i] === c) return false;
     cel[i] = c;
+    if (this.doc.layers[this.layer].ref) this._refValid = false;
     // Actualizamos solo este píxel de la imagen combinada
     const v = compositePixel(this.doc.cels[this.cur], this.doc.layers, i);
     const fr = this.doc.frames[this.cur];
@@ -266,15 +288,41 @@ export class DrawMode {
 
   /** Aplica el pincel (cuadrado de brush×brush) en una celda. */
   _plot(x, y, c, n = this.brush, paint = null) {
+    const st = this.stroke;
+    if (this.stamp && st && !st.shape && (st.tool === 'pencil' || st.tool === 'eraser' || st.tool === 'dither')) return this._plotStamp(x, y, c, paint);
     const off = Math.floor((n - 1) / 2);
+    const round = this.brushShape === 'circle' && n >= 3;
+    const r2 = (n / 2) ** 2 - 0.5;
     let changed = false;
     for (const [px, py] of this._mirrorPoints(x, y)) {
       for (let dy = 0; dy < n; dy++) {
         for (let dx = 0; dx < n; dx++) {
+          if (round && (dx + 0.5 - n / 2) ** 2 + (dy + 0.5 - n / 2) ** 2 > r2) continue;
           // Para el espejo, el pincel se refleja también (por eso restamos)
           const ax = px === x ? px - off + dx : px + off - dx;
           const ay = py === y ? py - off + dy : py + off - dy;
           if (paint ? paint(ax, ay) : this._set(ax, ay, c)) changed = true;
+        }
+      }
+    }
+    return changed;
+  }
+
+  /** Pinta con un pincel personalizado (sus propios colores, o el color actual). */
+  _plotStamp(x, y, c, paint) {
+    const { w, h, px: data } = this.stamp;
+    const hw = Math.floor(w / 2), hh = Math.floor(h / 2);
+    let changed = false;
+    for (const [px, py] of this._mirrorPoints(x, y)) {
+      const fx = px !== x, fy = py !== y;
+      for (let sy = 0; sy < h; sy++) {
+        for (let sx = 0; sx < w; sx++) {
+          const v = data[sy * w + sx];
+          if (!v) continue;
+          const tx = fx ? px + hw - sx : px - hw + sx;
+          const ty = fy ? py + hh - sy : py - hh + sy;
+          const col = c === 0 ? 0 : (this.stampMono ? c : v >>> 0);
+          if (paint ? paint(tx, ty) : this._set(tx, ty, col)) changed = true;
         }
       }
     }
@@ -325,7 +373,8 @@ export class DrawMode {
 
     if (tool === 'picker') {
       if (!inside) return;
-      const c = this.doc.pixels[y * this.doc.width + x];
+      let c = this.doc.pixels[y * this.doc.width + x];
+      if (c === 0 && this._refCanvas()) c = this._refBuf[y * this.doc.width + x];
       if (c === 0) { toast('Ese píxel está vacío'); return; }
       this.setColor(c);
       if (this.tool === 'picker') this.setTool('pencil');
@@ -336,6 +385,7 @@ export class DrawMode {
     if (tool === 'select') { this._selStart(x, y); return; }
     if (tool === 'move') { this._moveStart(x, y); return; }
     if (!this._canDraw()) return;
+    if (tool !== 'eraser' && tool !== 'shade') this._ensureIndexedColor();
     const before = this._pxState();
     if (tool === 'fill') {
       if (!inside) return;
@@ -477,15 +527,25 @@ export class DrawMode {
   _selStart(x, y) {
     const [cx, cy] = this._clampCell(x, y);
     this.stroke = { sel: true, x0: cx, y0: cy, dragged: false, prevSel: this.sel };
-    this.sel = { x: cx, y: cy, w: 1, h: 1 };
+    this.sel = this._snapSel({ x: cx, y: cy, w: 1, h: 1 });
     this.viewport.requestRender();
+  }
+
+  /** Con el modo mosaico, la selección abarca mosaicos completos. */
+  _snapSel(r) {
+    const t = this.doc.tile;
+    if (!t || !this.tileSnap) return r;
+    const { width: W, height: H } = this.doc;
+    const x0 = Math.floor(r.x / t.w) * t.w, y0 = Math.floor(r.y / t.h) * t.h;
+    const x1 = Math.min(W, Math.ceil((r.x + r.w) / t.w) * t.w), y1 = Math.min(H, Math.ceil((r.y + r.h) / t.h) * t.h);
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
   }
 
   _selUpdate(x, y) {
     const s = this.stroke;
     const [cx, cy] = this._clampCell(x, y);
     if (cx !== s.x0 || cy !== s.y0) s.dragged = true;
-    this.sel = { x: Math.min(s.x0, cx), y: Math.min(s.y0, cy), w: Math.abs(cx - s.x0) + 1, h: Math.abs(cy - s.y0) + 1 };
+    this.sel = this._snapSel({ x: Math.min(s.x0, cx), y: Math.min(s.y0, cy), w: Math.abs(cx - s.x0) + 1, h: Math.abs(cy - s.y0) + 1 });
     this.viewport.requestRender();
   }
 
@@ -536,7 +596,9 @@ export class DrawMode {
 
   _moveUpdate(x, y) {
     const s = this.stroke;
-    const dx = x - s.sx, dy = y - s.sy;
+    let dx = x - s.sx, dy = y - s.sy;
+    const t = this.doc.tile;
+    if (t && this.tileSnap) { dx = Math.round(dx / t.w) * t.w; dy = Math.round(dy / t.h) * t.h; }
     if (dx === s.dx && dy === s.dy) return;
     s.dx = dx; s.dy = dy;
     s.changed = dx !== 0 || dy !== 0;
@@ -670,8 +732,32 @@ export class DrawMode {
    *   {t:'px', f, d}        píxeles de un fotograma (dibujar, rellenar, limpiar)
    *   {t:'all', frames, cur} todos los fotogramas (añadir, borrar, mover…)
    */
+  /** Tamaño aproximado (bytes) de un estado guardado para deshacer. */
+  _stateBytes(st) {
+    if (st.t === 'px') return st.d ? st.d.length * 4 : 0;
+    let b = 0;
+    for (const fc of st.cels || []) for (const c of fc) b += c.length * 4;
+    return b;
+  }
+
+  /** Con lienzos grandes, deshacer guarda menos pasos para no agotar la memoria. */
+  _pruneHistory() {
+    const u = this.history.undoStack;
+    let total = 0;
+    for (const st of u) total += this._stateBytes(st);
+    while (u.length > 1 && total > MAX_HISTORY_BYTES) total -= this._stateBytes(u.shift());
+  }
+
+  /** ¿Cabe en memoria un documento con este número de cels? */
+  _memOk(nCels) {
+    if (nCels * this.doc.width * this.doc.height <= MAX_TOTAL_PX) return true;
+    toast('Con este tamaño de lienzo no caben más fotogramas o capas', 'error', 3500);
+    return false;
+  }
+
   _commit(before) {
     this.history.push(before);
+    this._pruneHistory();
     this.dirty = true;
     this._updateUndoUI();
     this._updateThumb(this.cur);
@@ -721,6 +807,8 @@ export class DrawMode {
       this.doc.layers = st.layers.map((l) => ({ ...l }));
       this.doc.durs = st.durs.slice();
       this.doc.tags = (st.tags || []).map((t) => ({ ...t }));
+      this.doc.ipal = st.ipal ? st.ipal.slice() : null;
+      this._buildIndexed();
       this.layer = clamp(st.layer, 0, this.doc.layers.length - 1);
       this.cur = clamp(st.cur, 0, this.doc.cels.length - 1);
       this._recompositeAll();
@@ -764,6 +852,7 @@ export class DrawMode {
     const next = fn();
     if (next === false) return;
     this.history.push(before);
+    this._pruneHistory();
     this.dirty = true;
     if (typeof next === 'number') this.cur = next;
     this._recompositeAll();
@@ -777,6 +866,7 @@ export class DrawMode {
 
   addFrame(copy = false) {
     if (this.doc.cels.length >= MAX_FRAMES) { toast(`Máximo ${MAX_FRAMES} fotogramas`); return; }
+    if (!this._memOk((this.doc.cels.length + 1) * this.doc.layers.length)) return;
     const n = this.doc.width * this.doc.height;
     this._structural(() => {
       const d = this.doc;
@@ -908,14 +998,15 @@ export class DrawMode {
     this.saveSession();
   }
 
-  addLayer() {
+  addLayer(props = {}) {
     if (this.doc.layers.length >= MAX_LAYERS) { toast(`Máximo ${MAX_LAYERS} capas`); return; }
+    if (!this._memOk(this.doc.cels.length * (this.doc.layers.length + 1))) return;
     const n = this.doc.width * this.doc.height;
     this._structural(() => {
       const d = this.doc, at = this.layer + 1;
       let k = d.layers.length + 1;
       while (d.layers.some((l) => l.name === `Capa ${k}`)) k++;
-      d.layers.splice(at, 0, { name: `Capa ${k}`, visible: true, opacity: 1 });
+      d.layers.splice(at, 0, { name: `Capa ${k}`, visible: true, opacity: 1, ...props });
       d.cels.forEach((fc) => fc.splice(at, 0, new Uint32Array(n)));
       this.layer = at;
     });
@@ -923,9 +1014,10 @@ export class DrawMode {
 
   duplicateLayer() {
     if (this.doc.layers.length >= MAX_LAYERS) { toast(`Máximo ${MAX_LAYERS} capas`); return; }
+    if (!this._memOk(this.doc.cels.length * (this.doc.layers.length + 1))) return;
     this._structural(() => {
       const d = this.doc, at = this.layer + 1;
-      d.layers.splice(at, 0, { name: (d.layers[this.layer].name + ' copia').slice(0, 40), visible: true, opacity: d.layers[this.layer].opacity ?? 1 });
+      d.layers.splice(at, 0, { name: (d.layers[this.layer].name + ' copia').slice(0, 40), visible: true, opacity: d.layers[this.layer].opacity ?? 1, ...(d.layers[this.layer].blend ? { blend: d.layers[this.layer].blend } : {}), ref: !!d.layers[this.layer].ref });
       d.cels.forEach((fc) => fc.splice(at, 0, fc[this.layer].slice()));
       this.layer = at;
     });
@@ -961,7 +1053,8 @@ export class DrawMode {
       const d = this.doc, i = this.layer;
       for (const fc of d.cels) {
         const top = fc[i], low = fc[i - 1];
-        if (d.layers[i].visible) for (let k = 0; k < top.length; k++) if (top[k] !== 0) low[k] = top[k];
+        const L = d.layers[i], op = L.opacity ?? 1, mode = L.blend || 'normal';
+        if (L.visible) for (let k = 0; k < top.length; k++) if (top[k] !== 0) low[k] = op >= 1 && mode === 'normal' ? top[k] : blendPixel(low[k], top[k], op, mode);
         fc.splice(i, 1);
       }
       d.layers[i - 1].visible = d.layers[i - 1].visible || d.layers[i].visible;
@@ -1011,6 +1104,12 @@ export class DrawMode {
       name.className = 'layer-name';
       name.textContent = l.name;
       row.append(eye, thumb, name);
+      if (l.ref || (l.blend && l.blend !== 'normal')) {
+        const badge = document.createElement('span');
+        badge.className = 'layer-badge';
+        badge.textContent = l.ref ? 'REF' : (BLEND_MODES.find((m) => m[0] === l.blend) || ['', ''])[1];
+        row.appendChild(badge);
+      }
       row.addEventListener('click', () => this.selectLayer(i));
       row.addEventListener('dblclick', () => this.renameLayer());
       list.appendChild(row);
@@ -1024,6 +1123,70 @@ export class DrawMode {
     const op = Math.round((d.layers[this.layer].opacity ?? 1) * 100);
     $('#layer-opacity').value = op;
     $('#layer-opacity-val').textContent = op + '%';
+    $('#layer-blend').value = d.layers[this.layer].blend || 'normal';
+    $('#layer-ref').checked = !!d.layers[this.layer].ref;
+  }
+
+  /** Modo de fusión de la capa activa. */
+  setLayerBlend(mode) {
+    this._structural(() => {
+      const l = this.doc.layers[this.layer];
+      if (mode === 'normal') delete l.blend; else l.blend = mode;
+    });
+  }
+
+  /** Capa de referencia: se ve mientras dibujas, pero no sale en lo que exportas. */
+  setLayerRef(on) {
+    this._structural(() => { this.doc.layers[this.layer].ref = !!on; });
+    toast(on ? 'Capa de referencia: se ve, pero no se exporta' : 'La capa vuelve a formar parte del dibujo');
+  }
+
+  /** Carga una imagen en una nueva capa de referencia, ajustada al lienzo. */
+  async addReferenceImage(file) {
+    try {
+      const img = await loadImageFromFile(file);
+      const { width: W, height: H } = this.doc;
+      const s = Math.min(W / img.width, H / img.height);
+      const w = Math.max(1, Math.round(img.width * s)), h = Math.max(1, Math.round(img.height * s));
+      const { ctx } = makeCanvas(W, H);
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(img, Math.floor((W - w) / 2), Math.floor((H - h) / 2), w, h);
+      const data = ctx.getImageData(0, 0, W, H).data;
+      const px = new Uint32Array(W * H);
+      for (let i = 0; i < px.length; i++) if (data[i * 4 + 3] >= 128) px[i] = rgbToInt(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]);
+      const before = this.doc.layers.length;
+      this.addLayer({ name: 'Referencia', ref: true, opacity: 0.5 });
+      if (this.doc.layers.length === before) return;
+      this.doc.layers[this.layer].name = ('Ref: ' + (file.name || 'imagen').replace(/\.[^.]+$/, '')).slice(0, 40);
+      // La imagen va en la capa nueva, en todos los fotogramas, y abajo del todo
+      for (const fc of this.doc.cels) fc[this.layer].set(px);
+      while (this.layer > 0) {
+        const d = this.doc, i = this.layer, j = i - 1;
+        [d.layers[i], d.layers[j]] = [d.layers[j], d.layers[i]];
+        d.cels.forEach((fc) => { [fc[i], fc[j]] = [fc[j], fc[i]]; });
+        this.layer = j;
+      }
+      this.layer = Math.min(1, this.doc.layers.length - 1);
+      this._recompositeAll();
+      this._buildLayers();
+      this._buildTimeline();
+      this.saveSession();
+      toast('Referencia añadida al 50 %. No sale en tus exportaciones.', 'ok', 3500);
+    } catch (e) {
+      toast(e.message || 'No se pudo cargar la imagen', 'error');
+    }
+  }
+
+  /** Imagen de las capas de referencia del fotograma actual (o null). */
+  _refCanvas() {
+    if (this._refValid) return this._refC;
+    this._refValid = true;
+    const d = this.doc, n = d.width * d.height;
+    if (!this._refBuf || this._refBuf.length !== n) this._refBuf = new Uint32Array(n);
+    this._refC = referenceInto(this._refBuf, d.cels[this.cur], d.layers) ? pixelsToCanvas(this._refBuf, d.width, d.height, 1) : null;
+    const refs = d.layers.filter((l) => l.ref && l.visible);
+    this._refAlpha = refs.length ? Math.max(0.05, refs[refs.length - 1].opacity ?? 0.5) : 0.5;
+    return this._refC;
   }
 
   /** Opacidad de la capa activa (0–100). */
@@ -1228,7 +1391,20 @@ export class DrawMode {
         if (prev) { ctx.globalAlpha = 0.35; ctx.drawImage(prev, x0, y0, W, H); }
         ctx.globalAlpha = 1;
       }
+      // Capa de referencia (debajo del dibujo, semitransparente)
+      const ref = this._refCanvas();
+      if (ref) { ctx.globalAlpha = this._refAlpha; ctx.drawImage(ref, x0, y0, W, H); ctx.globalAlpha = 1; }
       ctx.drawImage(this.off, x0, y0, W, H);
+    }
+
+    // Modo mosaico: vista repetida alrededor para crear mosaicos sin costuras
+    if (this.tilePreview && this.doc.tile) {
+      ctx.globalAlpha = 0.6;
+      const src = this.playing && this._playCanvases ? this._playCanvases[this.playIdx] : this.off;
+      for (let ty = -1; ty <= 1; ty++) for (let tx = -1; tx <= 1; tx++) {
+        if (tx || ty) ctx.drawImage(src, x0 + tx * W, y0 + ty * H, W, H);
+      }
+      ctx.globalAlpha = 1;
     }
 
     // Cuadrícula (solo si las celdas son suficientemente grandes)
@@ -1249,6 +1425,20 @@ export class DrawMode {
         for (let y = 8; y < h; y += 8) { const py = Math.round(y0 + y * v.scale) + 0.5; ctx.moveTo(x0, py); ctx.lineTo(x0 + W, py); }
         ctx.stroke();
       }
+    }
+
+    // Cuadrícula de mosaicos
+    const tile = this.doc.tile;
+    if (tile && tile.w * v.scale >= 4) {
+      ctx.save();
+      ctx.strokeStyle = this.app.accent();
+      ctx.globalAlpha = 0.75;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      for (let x = tile.w; x < w; x += tile.w) { const px = Math.round(x0 + x * v.scale) + 0.5; ctx.moveTo(px, y0); ctx.lineTo(px, y0 + H); }
+      for (let y = tile.h; y < h; y += tile.h) { const py = Math.round(y0 + y * v.scale) + 0.5; ctx.moveTo(x0, py); ctx.lineTo(x0 + W, py); }
+      ctx.stroke();
+      ctx.restore();
     }
 
     // Ejes de espejo
@@ -1287,7 +1477,8 @@ export class DrawMode {
 
     // Vista previa del pincel bajo el cursor
     if (this.hoverCell && !this.playing && !this.viewport.spaceHeld && ['pencil', 'eraser', 'line', 'rect', 'ellipse', 'dither', 'shade'].includes(this.tool) && !this.stroke) {
-      const n = this.brush, off = Math.floor((n - 1) / 2);
+      const useStamp = this.stamp && ['pencil', 'eraser', 'dither'].includes(this.tool);
+      const n = useStamp ? Math.max(this.stamp.w, this.stamp.h) : this.brush, off = useStamp ? Math.floor(n / 2) : Math.floor((n - 1) / 2);
       const [hx, hy] = this.hoverCell;
       for (const [px, py] of this._mirrorPoints(hx, hy)) {
         const bx = (px === hx ? px - off : px + off - n + 1), by = (py === hy ? py - off : py + off - n + 1);
@@ -1318,7 +1509,7 @@ export class DrawMode {
     if (from !== 'picker') $('#draw-color-input').value = hex;
     if (from !== 'hex') $('#draw-hex').value = hex.toUpperCase();
     if (from !== 'rgb') { $('#draw-r').value = r; $('#draw-g').value = g; $('#draw-b').value = b; }
-    document.querySelectorAll('#draw-palette .swatch, #draw-custom-palette .swatch').forEach((s) => {
+    document.querySelectorAll('#draw-palette .swatch, #draw-custom-palette .swatch, #idx-palette .swatch').forEach((s) => {
       s.classList.toggle('active', s.dataset.hex === hex);
     });
     if (this.tool === 'eraser' || this.tool === 'pan') this.setTool('pencil');
@@ -1394,8 +1585,323 @@ export class DrawMode {
 
   setBrush(n) {
     this.brush = n;
+    this.stamp = null;
     document.querySelectorAll('#draw-brush button').forEach((b) => b.classList.toggle('active', +b.dataset.size === n));
+    this._markBrushes();
     this.saveSession();
+  }
+
+  setBrushShape(shape) {
+    this.brushShape = shape === 'circle' ? 'circle' : 'square';
+    document.querySelectorAll('#draw-brush-shape button').forEach((b) => b.classList.toggle('active', b.dataset.shape === this.brushShape));
+    this.viewport.requestRender();
+    this.saveSession();
+  }
+
+  /* ---------- Pinceles personalizados ---------- */
+  _buildBrushes() {
+    const el = $('#draw-brushes');
+    if (!el) return;
+    el.innerHTML = '';
+    if (!this.brushes.length) {
+      el.innerHTML = '<p class="muted small">Selecciona una zona del dibujo y toca «Desde selección» para crear un pincel.</p>';
+    }
+    this.brushes.forEach((b, i) => {
+      const btn = document.createElement('button');
+      btn.className = 'brush-thumb';
+      btn.title = `Pincel ${b.w}×${b.h} · clic derecho para borrarlo`;
+      btn.dataset.i = i;
+      const c = pixelsToCanvas(Uint32Array.from(b.px), b.w, b.h, 1);
+      btn.appendChild(c);
+      btn.addEventListener('click', () => this.selectStamp(i));
+      btn.addEventListener('contextmenu', (e) => { e.preventDefault(); this.deleteBrush(i); });
+      el.appendChild(btn);
+    });
+    this._markBrushes();
+    $('#brush-mono').checked = this.stampMono;
+  }
+
+  _markBrushes() {
+    document.querySelectorAll('#draw-brushes .brush-thumb').forEach((b) => b.classList.toggle('active', !!this.stamp && this.stamp.i === +b.dataset.i));
+    const del = $('#brush-del');
+    if (del) del.disabled = !this.stamp;
+  }
+
+  selectStamp(i) {
+    const b = this.brushes[i];
+    if (!b) return;
+    this.stamp = { i, w: b.w, h: b.h, px: Uint32Array.from(b.px) };
+    document.querySelectorAll('#draw-brush button').forEach((x) => x.classList.remove('active'));
+    if (!['pencil', 'eraser', 'dither'].includes(this.tool)) this.setTool('pencil');
+    this._markBrushes();
+    toast('Pincel personalizado activo');
+  }
+
+  /** Crea un pincel con el contenido de la selección (capa activa). */
+  brushFromSelection() {
+    if (!this.sel) { toast('Primero selecciona una zona con la herramienta Selección (M)'); return; }
+    const r = this.sel;
+    if (r.w > 64 || r.h > 64) { toast('El pincel puede medir como máximo 64×64'); return; }
+    let px = this._readRect(this.cel(), r);
+    if (!px.some((p) => p !== 0)) px = this._readRect(this.doc.pixels, r);
+    if (!px.some((p) => p !== 0)) { toast('La selección está vacía'); return; }
+    this.brushes.push({ w: r.w, h: r.h, px: Array.from(px) });
+    if (this.brushes.length > MAX_BRUSHES) this.brushes.shift();
+    saveJSON('brushes', this.brushes);
+    this._buildBrushes();
+    this.selectStamp(this.brushes.length - 1);
+    this.deselect();
+    this.setTool('pencil');
+  }
+
+  deleteBrush(i = this.stamp ? this.stamp.i : -1) {
+    if (i < 0 || !this.brushes[i]) return;
+    this.brushes.splice(i, 1);
+    saveJSON('brushes', this.brushes);
+    this.stamp = null;
+    this._buildBrushes();
+    this.setBrush(this.brush);
+  }
+
+  /* ---------- Modo indexado (paleta fija del dibujo) ---------- */
+  _buildIndexed() {
+    const el = $('#idx-palette');
+    if (!el || !this.doc) return;
+    const on = !!this.doc.ipal;
+    $('#idx-toggle').checked = on;
+    $('#idx-body').hidden = !on;
+    el.innerHTML = '';
+    if (!on) return;
+    this.doc.ipal.forEach((c, i) => {
+      const b = document.createElement('button');
+      b.className = 'swatch';
+      b.style.background = intToHex(c);
+      b.dataset.hex = intToHex(c);
+      b.title = `${i}: ${intToHex(c).toUpperCase()} · doble toque para cambiarlo en todo el dibujo`;
+      b.addEventListener('click', () => this.setColor(c));
+      b.addEventListener('dblclick', () => this.editIndexedColor(i));
+      b.addEventListener('contextmenu', (e) => { e.preventDefault(); this.editIndexedColor(i); });
+      if ((c >>> 0) === (this.color >>> 0)) b.classList.add('active');
+      el.appendChild(b);
+    });
+    $('#idx-count').textContent = `${this.doc.ipal.length} / 256 colores`;
+  }
+
+  /** Color más cercano de la paleta indexada. */
+  _nearest(c, pal) {
+    let best = pal[0], bd = Infinity;
+    const r = (c >>> 16) & 255, g = (c >>> 8) & 255, b = c & 255;
+    for (const p of pal) {
+      const dr = r - ((p >>> 16) & 255), dg = g - ((p >>> 8) & 255), db = b - (p & 255);
+      const d = 2 * dr * dr + 4 * dg * dg + 3 * db * db;
+      if (d < bd) { bd = d; best = p; }
+    }
+    return best >>> 0;
+  }
+
+  /** En modo indexado, el color con el que pintas debe estar en la paleta. */
+  _ensureIndexedColor() {
+    const pal = this.doc.ipal;
+    if (!pal || pal.includes(this.color >>> 0)) return;
+    if (pal.length < 256) { pal.push(this.color >>> 0); this._buildIndexed(); this.dirty = true; return; }
+    this.setColor(this._nearest(this.color, pal));
+    toast('La paleta está llena (256): se usó el color más parecido');
+  }
+
+  async setIndexed(on) {
+    if (!on) {
+      this._structural(() => { this.doc.ipal = null; });
+      this._buildIndexed();
+      return;
+    }
+    const used = this._usedColors();
+    let pal = used.length ? used.slice(0, 256) : DEFAULT_PALETTE.map((h) => hexToInt(h) >>> 0);
+    if (used.length > 256 && !(await confirmDialog(`El dibujo usa ${used.length} colores. Los menos usados se cambiarán por el más parecido de 256.`, { title: 'Modo indexado', ok: 'Continuar' }))) { $('#idx-toggle').checked = false; return; }
+    this._structural(() => {
+      const d = this.doc;
+      if (used.length > 256) {
+        const map = new Map();
+        for (const fc of d.cels) for (const cel of fc) for (let i = 0; i < cel.length; i++) {
+          const c = cel[i];
+          if (c === 0 || pal.includes(c)) continue;
+          let m = map.get(c);
+          if (m === undefined) { m = this._nearest(c, pal); map.set(c, m); }
+          cel[i] = m;
+        }
+      }
+      d.ipal = pal;
+    });
+    this._buildIndexed();
+    toast('Modo indexado: cambia un color de la paleta y se actualiza todo el dibujo', 'ok', 3500);
+  }
+
+  /** Cambia un color de la paleta y lo reemplaza en todas las capas y fotogramas. */
+  async editIndexedColor(i) {
+    const pal = this.doc.ipal;
+    if (!pal || pal[i] === undefined) return;
+    const old = pal[i] >>> 0;
+    const body = document.createElement('div');
+    body.innerHTML = `<p class="small muted">Color ${i}: ${intToHex(old).toUpperCase()}. El nuevo color se aplicará en todo el dibujo.</p>
+      <label class="color-big"><input type="color" id="idx-new" value="${intToHex(old)}"><span class="current-swatch" style="background:${intToHex(old)}"></span></label>`;
+    const inp = body.querySelector('#idx-new');
+    inp.addEventListener('input', () => { body.querySelector('.current-swatch').style.background = inp.value; });
+    const res = await showDialog({
+      title: 'Cambiar color de la paleta', body,
+      actions: [{ label: 'Quitar de la paleta', value: 'remove' }, { label: 'Cancelar', value: null }, { label: 'Aplicar', value: 'ok', variant: 'primary' }],
+      getValue: (b, v) => (v === 'remove' ? 'remove' : hexToInt(b.querySelector('#idx-new').value)),
+    });
+    if (res === null || res === undefined) return;
+    if (res === 'remove') {
+      if (pal.length <= 1) return;
+      const rest = pal.filter((_, k) => k !== i);
+      const to = this._nearest(old, rest);
+      this._structural(() => { this._remap(new Map([[old, to]])); this.doc.ipal = rest; });
+    } else {
+      const nc = res >>> 0;
+      if (nc === old) return;
+      this._structural(() => { this._remap(new Map([[old, nc]])); this.doc.ipal[i] = nc; });
+      if ((this.color >>> 0) === old) this.setColor(nc);
+    }
+    this._buildIndexed();
+  }
+
+  _remap(map) {
+    for (const fc of this.doc.cels) for (const cel of fc) for (let k = 0; k < cel.length; k++) {
+      const m = map.get(cel[k]);
+      if (m !== undefined) cel[k] = m;
+    }
+  }
+
+  /** Cambia la paleta completa: el color 1 por el nuevo 1, el 2 por el 2… (cambio de paleta). */
+  async swapIndexedPalette(file) {
+    const pal = this.doc.ipal;
+    if (!pal) return;
+    try {
+      const colors = await this._readPaletteFile(file);
+      if (!colors.length) { toast('No se encontraron colores en el archivo', 'error'); return; }
+      const map = new Map();
+      pal.forEach((c, k) => { if (k < colors.length) map.set(c >>> 0, colors[k] >>> 0); });
+      this._structural(() => {
+        this._remap(map);
+        this.doc.ipal = colors.slice(0, 256).map((c) => c >>> 0);
+        if (pal.length > colors.length) this.doc.ipal.push(...pal.slice(colors.length));
+        this.doc.ipal = this.doc.ipal.slice(0, 256);
+      });
+      this._buildIndexed();
+      toast(`Paleta cambiada: ${Math.min(pal.length, colors.length)} colores reemplazados en todo el dibujo`, 'ok', 3500);
+    } catch (e) {
+      toast('No se pudo leer la paleta: ' + (e.message || e), 'error');
+    }
+  }
+
+  addIndexedColor() {
+    const pal = this.doc.ipal;
+    if (!pal) return;
+    if (pal.includes(this.color >>> 0)) { toast('Ese color ya está en la paleta'); return; }
+    if (pal.length >= 256) { toast('La paleta indexada admite 256 colores'); return; }
+    this._structural(() => { this.doc.ipal.push(this.color >>> 0); });
+    this._buildIndexed();
+  }
+
+  /* ---------- Modo mosaico (tilemaps) ---------- */
+  _updateTileUI() {
+    const t = this.doc && this.doc.tile;
+    const el = $('#draw-tile-info');
+    if (el) el.textContent = t ? `Mosaicos de ${t.w}×${t.h}${this.tilePreview ? ' · vista repetida' : ''}` : '';
+    const b = $('#draw-tile-preview');
+    if (b) { b.hidden = !t; b.classList.toggle('active', !!t && this.tilePreview); }
+    this.viewport.requestRender();
+  }
+
+  toggleTilePreview(v = !this.tilePreview) {
+    this.tilePreview = v;
+    this._updateTileUI();
+    this.saveSession();
+  }
+
+  async askTiles() {
+    const t = this.doc.tile || { w: 16, h: 16 };
+    const sizes = [8, 16, 24, 32, 48, 64];
+    const opt = (v) => sizes.map((s) => `<option value="${s}" ${s === v ? 'selected' : ''}>${s} px</option>`).join('');
+    const body = document.createElement('div');
+    body.innerHTML = `<p class="small">Divide el lienzo en mosaicos (tiles) para escenarios de videojuegos. Puedes copiar y mover mosaicos completos y exportar el tileset con su mapa.</p>
+      <label class="check"><input type="checkbox" id="tm-on" ${this.doc.tile ? 'checked' : ''}> <span>Activar modo mosaico</span></label>
+      <div class="two-col">
+        <label class="field"><span>Ancho del mosaico</span><select id="tm-w">${opt(t.w)}</select></label>
+        <label class="field"><span>Alto del mosaico</span><select id="tm-h">${opt(t.h)}</select></label>
+      </div>
+      <label class="check"><input type="checkbox" id="tm-snap" ${this.tileSnap ? 'checked' : ''}> <span>Selección y Mover se ajustan a los mosaicos</span></label>
+      <label class="check"><input type="checkbox" id="tm-prev" ${this.tilePreview ? 'checked' : ''}> <span>Vista repetida 3×3: dibuja mosaicos sin costuras (el trazo continúa por el otro lado)</span></label>`;
+    const res = await showDialog({
+      title: 'Modo mosaico (tilemap)', body,
+      actions: [{ label: 'Cancelar', value: null }, { label: 'Aplicar', value: 'ok', variant: 'primary' }],
+      getValue: (b) => ({ on: b.querySelector('#tm-on').checked, w: +b.querySelector('#tm-w').value, h: +b.querySelector('#tm-h').value, snap: b.querySelector('#tm-snap').checked, prev: b.querySelector('#tm-prev').checked }),
+    });
+    if (!res) return;
+    this.doc.tile = res.on ? { w: res.w, h: res.h } : null;
+    this.tileSnap = res.snap;
+    this.tilePreview = res.on && res.prev;
+    this.dirty = true;
+    this._updateTileUI();
+    this.saveSession();
+    if (res.on) toast(`Mosaicos de ${res.w}×${res.h} activados`, 'ok');
+  }
+
+  /** Exporta el fotograma como tileset (mosaicos únicos) + mapa en formato Tiled (.tmj). */
+  async exportTileset() {
+    const t = this.doc.tile;
+    if (!t) return;
+    const { width: W, height: H } = this.doc;
+    const src = this.doc.frames[this.cur];
+    const cols = Math.ceil(W / t.w), rows = Math.ceil(H / t.h);
+    const tiles = [], keys = new Map(), data = [];
+    for (let ty = 0; ty < rows; ty++) for (let tx = 0; tx < cols; tx++) {
+      const px = this._readRect(src, { x: tx * t.w, y: ty * t.h, w: t.w, h: t.h });
+      if (!px.some((p) => p !== 0)) { data.push(0); continue; }
+      const key = String.fromCharCode(...new Uint16Array(px.buffer));
+      let id = keys.get(key);
+      if (id === undefined) { id = tiles.length + 1; keys.set(key, id); tiles.push(px); }
+      data.push(id);
+    }
+    if (!tiles.length) { toast('El fotograma está vacío'); return; }
+    const tcols = Math.min(8, tiles.length), trows = Math.ceil(tiles.length / tcols);
+    const all = new Uint32Array(tcols * t.w * trows * t.h);
+    tiles.forEach((px, k) => {
+      const ox = (k % tcols) * t.w, oy = Math.floor(k / tcols) * t.h;
+      for (let y = 0; y < t.h; y++) for (let x = 0; x < t.w; x++) all[(oy + y) * tcols * t.w + ox + x] = px[y * t.w + x];
+    });
+    const base = sanitizeFilename(this.doc.name || 'mapa');
+    const png = `${base}_tileset.png`;
+    downloadBlob(await canvasToBlob(pixelsToCanvas(all, tcols * t.w, trows * t.h, 1)), png);
+    const map = {
+      compressionlevel: -1, type: 'map', version: '1.10', tiledversion: '1.10.2', orientation: 'orthogonal', renderorder: 'right-down', infinite: false,
+      width: cols, height: rows, tilewidth: t.w, tileheight: t.h, nextlayerid: 2, nextobjectid: 1,
+      layers: [{ id: 1, name: this.doc.name || 'Mapa', type: 'tilelayer', visible: true, opacity: 1, x: 0, y: 0, width: cols, height: rows, data }],
+      tilesets: [{ firstgid: 1, name: base, image: png, imagewidth: tcols * t.w, imageheight: trows * t.h, tilewidth: t.w, tileheight: t.h, tilecount: tiles.length, columns: tcols, margin: 0, spacing: 0 }],
+    };
+    setTimeout(() => downloadBlob(new Blob([JSON.stringify(map, null, 1)], { type: 'application/json' }), `${base}.tmj`), 400);
+    toast(`${tiles.length} mosaicos únicos de ${cols * rows}`, 'ok');
+  }
+
+  /* ---------- Archivos de Aseprite ---------- */
+  async exportAseprite() {
+    try {
+      const blob = await exportAseprite(this.doc);
+      downloadBlob(blob, `${sanitizeFilename(this.doc.name || 'pixel-art')}.aseprite`);
+    } catch (e) {
+      toast('No se pudo crear el archivo .aseprite: ' + (e.message || e), 'error');
+    }
+  }
+
+  async openAseprite(buf, fileName = '') {
+    const d = await importAseprite(buf, { maxSize: MAX_SIZE, maxFrames: MAX_FRAMES, maxLayers: MAX_LAYERS });
+    if (d.cels.length * d.layers.length * d.width * d.height > MAX_TOTAL_PX) throw new Error('El archivo es demasiado grande para este dispositivo');
+    const doc = { id: null, name: fileName.replace(/\.(aseprite|ase)$/i, ''), width: d.width, height: d.height, layers: d.layers, cels: d.cels, frames: d.cels.map(() => new Uint32Array(d.width * d.height)), durs: d.durs, fps: d.fps, tags: d.tags, loop: d.loop };
+    if (!(await this.loadDoc(doc))) return false;
+    this.dirty = true;
+    this.saveSession();
+    for (const w of d.warnings) toast(w, '', 3500);
+    return true;
   }
 
   toggleGrid(v = !this.showGrid) {
@@ -1444,7 +1950,7 @@ export class DrawMode {
    * ========================================================= */
   async askNewCanvas() {
     const body = document.createElement('div');
-    const presets = [16, 32, 48, 64, 128];
+    const presets = [16, 32, 64, 128, 256, 512, 1024];
     body.innerHTML = `
       <p>Elige un tamaño predefinido o uno personalizado (máx. ${MAX_SIZE}).</p>
       <div class="preset-grid">${presets.map((p) => `<button type="button" data-p="${p}">${p}×${p}</button>`).join('')}</div>
@@ -1537,6 +2043,19 @@ export class DrawMode {
   }
 
   /* ---------- Paletas: importar / exportar ---------- */
+  async _readPaletteFile(file) {
+    if (file.type.startsWith('image/')) {
+      const img = await loadImageFromFile(file);
+      const { ctx } = makeCanvas(img.width, img.height);
+      ctx.drawImage(img, 0, 0);
+      const data = ctx.getImageData(0, 0, img.width, img.height).data;
+      const set = new Set();
+      for (let i = 0; i < data.length && set.size < 256; i += 4) if (data[i + 3] > 127) set.add(rgbToInt(data[i], data[i + 1], data[i + 2]));
+      return [...set];
+    }
+    return parsePalette(await file.text());
+  }
+
   async importPalette(file) {
     try {
       let colors = [];
@@ -1649,6 +2168,8 @@ export class DrawMode {
     items.push(
       { label: n > 1 ? 'PNG del fotograma actual…' : 'Descargar PNG…', sub: 'Elige la escala (píxeles nítidos)', icon: 'i-image', run: () => this.askDownloadPNG() },
       { label: 'Descargar PNG 1:1', sub: `${this.doc.width}×${this.doc.height} px, tamaño original`, icon: 'i-download', run: () => this.downloadPNG(1) },
+      { label: 'Archivo Aseprite (.aseprite)', sub: 'Capas, fotogramas y etiquetas para Aseprite, LibreSprite…', icon: 'i-layers', run: () => this.exportAseprite() },
+      ...(this.doc.tile ? [{ label: 'Tileset + mapa (Tiled)', sub: `Mosaicos únicos de ${this.doc.tile.w}×${this.doc.tile.h} y mapa .tmj`, icon: 'i-grid', run: () => this.exportTileset() }] : []),
       { label: 'Proyecto (JSON)', sub: 'Para compartir o importar', icon: 'i-share', run: () => this.app.exportJSON() },
     );
     return items;
@@ -1880,7 +2401,7 @@ export class DrawMode {
     const ok = saveJSON('session:draw', {
       doc: serializeDraw(this.doc),
       dirty: this.dirty,
-      ui: { color: intToHex(this.color), brush: this.brush, mirrorX: this.mirrorX, mirrorY: this.mirrorY, showGrid: this.showGrid, frame: this.cur, layer: this.layer, onion: this.onion, pixelPerfect: this.pixelPerfect, pressure: this.pressure, shadeDir: this.shadeDir, audioMuted: this.audioMuted },
+      ui: { color: intToHex(this.color), brush: this.brush, mirrorX: this.mirrorX, mirrorY: this.mirrorY, showGrid: this.showGrid, frame: this.cur, layer: this.layer, onion: this.onion, pixelPerfect: this.pixelPerfect, pressure: this.pressure, shadeDir: this.shadeDir, audioMuted: this.audioMuted, brushShape: this.brushShape, stampMono: this.stampMono, tilePreview: this.tilePreview, tileSnap: this.tileSnap },
     });
     if (!ok && !this._warnedQuota) { this._warnedQuota = true; toast('Almacenamiento lleno: libera espacio en la galería', 'error', 4000); }
   }
@@ -2000,6 +2521,28 @@ export class DrawMode {
     $('#layer-merge').addEventListener('click', () => this.mergeDown());
     $('#layer-rename').addEventListener('click', () => this.renameLayer());
     $('#draw-layers-toggle').addEventListener('click', () => this._openLayers());
+
+    // Fusión, referencia, pinceles, modo indexado y mosaicos
+    $('#layer-blend').innerHTML = BLEND_MODES.map(([v, n]) => `<option value="${v}">${n}</option>`).join('');
+    $('#layer-blend').addEventListener('change', (e) => this.setLayerBlend(e.target.value));
+    $('#layer-ref').addEventListener('change', (e) => this.setLayerRef(e.target.checked));
+    $('#layer-ref-img').addEventListener('click', () => $('#layer-ref-file').click());
+    $('#layer-ref-file').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) this.addReferenceImage(f); });
+    document.querySelectorAll('#draw-brush-shape button').forEach((b) => b.addEventListener('click', () => this.setBrushShape(b.dataset.shape)));
+    $('#brush-from-sel').addEventListener('click', () => this.brushFromSelection());
+    $('#brush-del').addEventListener('click', () => this.deleteBrush());
+    $('#brush-mono').addEventListener('change', (e) => { this.stampMono = e.target.checked; this.saveSession(); });
+    $('#idx-toggle').addEventListener('change', (e) => this.setIndexed(e.target.checked));
+    $('#idx-add').addEventListener('click', () => this.addIndexedColor());
+    $('#idx-edit').addEventListener('click', () => {
+      const i = this.doc.ipal ? this.doc.ipal.indexOf(this.color >>> 0) : -1;
+      if (i < 0) { toast('Toca primero un color de la paleta indexada'); return; }
+      this.editIndexedColor(i);
+    });
+    $('#idx-swap').addEventListener('click', () => $('#idx-file').click());
+    $('#idx-file').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) this.swapIndexedPalette(f); });
+    $('#draw-tiles').addEventListener('click', () => { this._closeSheet(); this.askTiles(); });
+    $('#draw-tile-preview').addEventListener('click', () => this.toggleTilePreview());
 
     // Opacidad de capa
     $('#layer-opacity').addEventListener('input', (e) => this.setLayerOpacity(+e.target.value));

@@ -3,6 +3,7 @@
  * Gestiona: cambio de modo, barra superior, galería, tema, atajos de
  * teclado, importación/exportación JSON y registro de la PWA.
  */
+import { isAseprite } from './aseprite.js';
 import { DrawMode } from './drawMode.js';
 import { CbnMode } from './cbnMode.js';
 import { Projects, deserializeAny, loadJSON, saveJSON, storageUsage, initStorage } from './storage.js';
@@ -187,7 +188,14 @@ class App {
 
   async importJSON(file) {
     try {
-      const text = await file.text();
+      // ¿Archivo de Aseprite? (.aseprite / .ase)
+      const buf = await file.arrayBuffer();
+      if (isAseprite(buf)) {
+        this.setMode('draw');
+        if (await this.draw.openAseprite(buf, file.name || '')) toast(`«${(file.name || 'Archivo').replace(/\.(aseprite|ase)$/i, '')}» abierto desde Aseprite`, 'ok');
+        return;
+      }
+      const text = new TextDecoder().decode(buf);
       const obj = JSON.parse(text);
       const doc = deserializeAny(obj);
       doc.id = null; // un proyecto importado siempre es nuevo
