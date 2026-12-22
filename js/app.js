@@ -55,7 +55,7 @@ class App {
       if (a === 'draw' || a === 'cbn') { this.setMode(a); this.hideHome(); }
       if (a === 'continue') this.hideHome();
       if (a === 'gallery') this.openGallery();
-      if (a === 'theme') this.setTheme(this.theme === 'dark' ? 'light' : 'dark');
+      if (a === 'theme') this.setTheme(this.theme === 'light' ? 'dark' : 'light');
     });
     const brand = $('#brand-home');
     brand.addEventListener('click', () => this.showHome());
@@ -120,13 +120,56 @@ class App {
     this.cbn.themeChanged();
   }
 
+  /** Colores de acento y fondo de la interfaz. */
+  async askUiColors() {
+    const ACC = [
+      ['Morado', '#8b6cff', '#5ec8ff', '#b05cff'], ['Azul', '#3d8bff', '#5ee0ff', '#5a6cff'],
+      ['Cian', '#14b8c4', '#5effc8', '#2b8cff'], ['Verde', '#2fbf71', '#b5f05e', '#14a88c'],
+      ['Naranja', '#ff8a3d', '#ffd15e', '#ff5c5c'], ['Rosa', '#ff5ca8', '#ffb35e', '#c45cff'],
+      ['Rojo', '#ef4444', '#ff9f5e', '#c026d3'], ['Dorado', '#d4a017', '#ffe27a', '#e07a1f'],
+    ];
+    const BG = [['dark', 'Oscuro', '#1b1b25', '#ececf3'], ['midnight', 'Medianoche', '#141c33', '#e8eeff'], ['amoled', 'Negro', '#000', '#f2f2f2'], ['light', 'Claro', '#fff', '#1b1b26']];
+    const cur = (() => { try { return JSON.parse(localStorage.getItem('pxa:accent') || 'null'); } catch { return null; } })();
+    const curAcc = cur ? cur[0] : '#8b6cff';
+    const body = document.createElement('div');
+    body.innerHTML = `
+      <p class="muted small" style="margin:0 0 4px">Color principal</p>
+      <div class="theme-swatches">${ACC.map(([n, a, , c]) => `<button type="button" class="theme-sw${a === curAcc ? ' active' : ''}" data-acc="${a}" style="background:linear-gradient(135deg,${a},${c})">${n}</button>`).join('')}</div>
+      <label class="range-row"><span>Personalizado</span><input type="color" id="acc-custom" value="${curAcc}"></label>
+      <p class="muted small" style="margin:14px 0 4px">Fondo</p>
+      <div class="theme-bg">${BG.map(([k, n, bg, fg]) => `<button type="button" data-bg="${k}" class="${this.theme === k ? 'active' : ''}" style="background:${bg};color:${fg}">${n}</button>`).join('')}</div>`;
+    const setAcc = (a, b, c) => {
+      const st = document.documentElement.style;
+      st.setProperty('--accent', a); st.setProperty('--accent-2', b); st.setProperty('--accent-3', c);
+      try { localStorage.setItem('pxa:accent', JSON.stringify([a, b, c])); } catch { /* sin almacenamiento */ }
+      body.querySelectorAll('.theme-sw').forEach((x) => x.classList.toggle('active', x.dataset.acc === a));
+      this.draw.themeChanged(); this.cbn.themeChanged();
+    };
+    body.addEventListener('click', (e) => {
+      const sw = e.target.closest('.theme-sw');
+      if (sw) { const p = ACC.find((x) => x[1] === sw.dataset.acc); setAcc(p[1], p[2], p[3]); }
+      const bg = e.target.closest('[data-bg]');
+      if (bg) { this.setTheme(bg.dataset.bg); body.querySelectorAll('[data-bg]').forEach((x) => x.classList.toggle('active', x === bg)); }
+    });
+    body.querySelector('#acc-custom').addEventListener('input', (e) => setAcc(e.target.value, e.target.value, e.target.value));
+    await showDialog({
+      title: 'Colores de la interfaz', body,
+      actions: [{ label: 'Restablecer', value: 'reset' }, { label: 'Listo', value: null, variant: 'primary' }],
+    }).then((v) => {
+      if (v !== 'reset') return;
+      ['--accent', '--accent-2', '--accent-3'].forEach((k) => document.documentElement.style.removeProperty(k));
+      try { localStorage.removeItem('pxa:accent'); } catch { /* sin almacenamiento */ }
+      this.setTheme('dark');
+    });
+  }
+
   _updateThemeUI() {
     const light = this.theme === 'light';
     $('#theme-label').textContent = light ? 'Modo oscuro' : 'Modo claro';
     $('#home-theme-label').textContent = light ? 'Modo oscuro' : 'Modo claro';
     $('#home [data-home="theme"] use').setAttribute('href', light ? '#i-moon' : '#i-sun');
     $('#menu-more [data-action="theme"] use').setAttribute('href', light ? '#i-moon' : '#i-sun');
-    document.querySelector('meta[name="theme-color"]').content = light ? '#ebebf3' : '#14141c';
+    document.querySelector('meta[name="theme-color"]').content = light ? '#ebebf3' : this.theme === 'amoled' ? '#000000' : this.theme === 'midnight' ? '#0f1628' : '#14141c';
   }
 
   /** Colores del tablero de transparencia según el tema. */
@@ -154,7 +197,8 @@ class App {
       const a = e.target.closest('[data-action]');
       if (!a) return;
       const act = a.dataset.action;
-      if (act === 'theme') this.setTheme(this.theme === 'dark' ? 'light' : 'dark');
+      if (act === 'theme') this.setTheme(this.theme === 'light' ? 'dark' : 'light');
+      if (act === 'ui-colors') this.askUiColors();
       if (act === 'import-json') $('#json-import-file').click();
       if (act === 'export-json') this.exportJSON();
       if (act === 'shortcuts') this.showShortcuts();

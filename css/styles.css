@@ -16,7 +16,7 @@
   --muted: #7d7d92;
   --accent: #8b6cff;
   --accent-2: #5ec8ff;
-  --accent-soft: rgba(139, 108, 255, .16);
+  --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
   --danger: #ff5c6c;
   --ok: #38d98a;
   --stage-bg: #0b0b10;
@@ -41,7 +41,7 @@
   --muted: #7a7a8e;
   --accent: #6d4aff;
   --accent-2: #0d9be0;
-  --accent-soft: rgba(109, 74, 255, .12);
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
   --stage-bg: #e4e4ec;
   --stage-dots: rgba(0,0,0,.05);
   --shadow: 0 10px 40px rgba(20,20,40,.15);
@@ -99,11 +99,11 @@ button { cursor: pointer; }
 .btn-sm .ic { width: 14px; height: 14px; }
 .btn-lg { height: 46px; padding: 0 22px; font-size: 15px; }
 .btn-primary {
-  background: linear-gradient(135deg, var(--accent), #b05cff);
+  background: linear-gradient(135deg, var(--accent), var(--accent-3, #b05cff));
   border-color: transparent; color: #fff;
-  box-shadow: 0 6px 20px rgba(139,108,255,.35);
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--accent) 35%, transparent);
 }
-.btn-primary:hover { filter: brightness(1.08); background: linear-gradient(135deg, var(--accent), #b05cff); }
+.btn-primary:hover { filter: brightness(1.08); background: linear-gradient(135deg, var(--accent), var(--accent-3, #b05cff)); }
 .btn-danger { background: var(--danger); border-color: transparent; color: #fff; }
 .btn-danger:hover { background: #ff4357; }
 .btn-danger-ghost { color: var(--danger); }
@@ -137,7 +137,7 @@ button { cursor: pointer; }
   height: 34px; padding: 0 14px; border-radius: 8px; font-weight: 600;
   transition: background .15s, color .15s;
 }
-.mode-switch button[aria-selected="true"] { background: var(--accent); color: #fff; box-shadow: 0 2px 10px rgba(139,108,255,.4); }
+.mode-switch button[aria-selected="true"] { background: var(--accent); color: #fff; box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 40%, transparent); }
 .top-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 
 /* Menús desplegables */
@@ -495,7 +495,7 @@ kbd { font-family: ui-monospace, monospace; font-size: 12px; background: var(--s
 }
 .toast.ok { border-color: color-mix(in srgb, var(--ok) 60%, transparent); }
 .toast.error { border-color: var(--danger); }
-.toast.big { font-size: 16px; padding: 14px 22px; background: linear-gradient(135deg, var(--accent), #b05cff); color: #fff; border: 0; }
+.toast.big { font-size: 16px; padding: 14px 22px; background: linear-gradient(135deg, var(--accent), var(--accent-3, #b05cff)); color: #fff; border: 0; }
 .toast.out { opacity: 0; transform: translateY(-8px); transition: all .25s; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(-10px) scale(.96); } }
 
@@ -687,3 +687,21 @@ kbd { font-family: ui-monospace, monospace; font-size: 12px; background: var(--s
 .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 #tl-onion-cfg { width: 22px; min-width: 22px; padding: 0; margin-left: -4px; font-size: 12px; }
 .num-mini { width: 54px; padding: 4px 6px; border-radius: 8px; border: 1px solid var(--border, #333); background: var(--surface-2, #1b1830); color: var(--text); font: inherit; text-align: center; }
+
+/* Fondos extra */
+[data-theme="midnight"] {
+  --bg: #0b1020; --bg-2: #0f1628; --surface: #141c33; --surface-2: #1a2440; --surface-3: #222e50;
+  --border: #26324f; --border-strong: #34446c; --text: #e8eeff; --text-2: #a3b0d4; --muted: #7684ab;
+  --stage-bg: #070b17; --stage-dots: rgba(255,255,255,.04);
+}
+[data-theme="amoled"] {
+  --bg: #000; --bg-2: #050505; --surface: #0c0c0c; --surface-2: #141414; --surface-3: #1c1c1c;
+  --border: #222; --border-strong: #333; --text: #f2f2f2; --text-2: #a8a8a8; --muted: #7a7a7a;
+  --stage-bg: #000; --stage-dots: rgba(255,255,255,.03);
+}
+.theme-swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 6px 0 14px; }
+.theme-sw { height: 46px; border-radius: 12px; border: 2px solid transparent; cursor: pointer; color: #fff; font-size: 11px; font-weight: 700; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 4px; text-shadow: 0 1px 2px rgba(0,0,0,.6); }
+.theme-sw.active { border-color: var(--text); box-shadow: 0 0 0 2px var(--accent-soft); }
+.theme-bg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 6px 0 12px; }
+.theme-bg button { padding: 10px 4px; border-radius: 10px; border: 2px solid var(--border); font-size: 12px; font-weight: 600; cursor: pointer; }
+.theme-bg button.active { border-color: var(--accent); }
