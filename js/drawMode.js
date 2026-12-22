@@ -390,6 +390,7 @@ export class DrawMode {
 
     if (this.playing) { this.stop(); return; }
     if (tool === 'select') { this._selStart(x, y); return; }
+    if (tool === 'lasso') { this._lassoStart(x, y); return; }
     if (tool === 'move') { this._moveStart(x, y); return; }
     if (!this._canDraw()) return;
     if (tool !== 'eraser' && tool !== 'shade') this._ensureIndexedColor();
@@ -462,6 +463,7 @@ export class DrawMode {
   onMove(x, y, e) {
     const s = this.stroke;
     if (!s) return;
+    if (s.lasso) { this._lassoUpdate(x, y); return; }
     if (s.sel) { this._selUpdate(x, y); return; }
     if (s.move) { this._moveUpdate(x, y); return; }
     if (s.shape) {
@@ -486,6 +488,7 @@ export class DrawMode {
     const s = this.stroke;
     this.stroke = null;
     if (!s) return;
+    if (s.lasso) { this._lassoEnd(s); return; }
     if (s.sel) {
       // Un toque sin arrastrar quita la selección
       if (!s.dragged) this.sel = null;
@@ -501,7 +504,7 @@ export class DrawMode {
     const s = this.stroke;
     this.stroke = null;
     if (!s) return;
-    if (s.sel) { this.sel = s.prevSel || null; this._updateSelBar(); this.viewport.requestRender(); return; }
+    if (s.sel || s.lasso) { this.sel = s.prevSel || null; this._updateSelBar(); this.viewport.requestRender(); return; }
     if (s.move && s.prevSel !== undefined) this.sel = s.prevSel;
     if (s.changed || s.move || s.shape) {
       this.cel().set(s.before.d);
@@ -556,6 +559,91 @@ export class DrawMode {
     this.viewport.requestRender();
   }
 
+  /* ---------- Selección de lazo (forma libre) ---------- */
+  _lassoStart(x, y) {
+    const [cx, cy] = this._clampCell(x, y);
+    this.stroke = { lasso: true, pts: [[cx, cy]], prevSel: this.sel };
+    this.sel = null;
+    this.viewport.requestRender();
+  }
+
+  _lassoUpdate(x, y) {
+    const s = this.stroke;
+    const [cx, cy] = this._clampCell(x, y);
+    const [lx, ly] = s.pts[s.pts.length - 1];
+    if (lx === cx && ly === cy) return;
+    s.pts.push([cx, cy]);
+    this.viewport.requestRender();
+  }
+
+  /** Cierra el lazo: rellena el polígono y crea la máscara de la selección. */
+  _lassoEnd(s) {
+    const pts = s.pts;
+    if (pts.length < 3) { this.sel = null; this._updateSelBar(); this.viewport.requestRender(); return; }
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const [x, y] of pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+    const w = x1 - x0 + 1, h = y1 - y0 + 1, mask = new Uint8Array(w * h);
+    // Interior (regla par-impar, en el centro de cada celda)
+    for (let y = 0; y < h; y++) {
+      const py = y0 + y;
+      for (let x = 0; x < w; x++) {
+        const px = x0 + x;
+        let inside = false;
+        for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+          const [xi, yi] = pts[i], [xj, yj] = pts[j];
+          if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) inside = !inside;
+        }
+        if (inside) mask[y * w + x] = 1;
+      }
+    }
+    // El contorno dibujado también queda dentro
+    for (let i = 0; i < pts.length; i++) {
+      const [ax, ay] = pts[i], [bx, by] = pts[(i + 1) % pts.length];
+      bresenham(ax, ay, bx, by, (px, py) => { mask[(py - y0) * w + (px - x0)] = 1; });
+    }
+    this.sel = { x: x0, y: y0, w, h, mask };
+    this._updateSelBar();
+    this.viewport.requestRender();
+  }
+
+  /** ¿La celda (relativa al rectángulo) está dentro de la selección? */
+  _inMask(r, x, y) { return !r.mask || r.mask[y * r.w + x] === 1; }
+
+  /** Lee la selección; con lazo, lo de fuera queda transparente. */
+  _readSel(cel, r) {
+    const px = this._readRect(cel, r);
+    if (r.mask) for (let i = 0; i < px.length; i++) if (!r.mask[i]) px[i] = 0;
+    return px;
+  }
+
+  _clearSel(cel, r) {
+    if (!r.mask) return this._clearRect(cel, r);
+    const { width: w, height: h } = this.doc;
+    for (let y = 0; y < r.h; y++) {
+      const ty = r.y + y;
+      if (ty < 0 || ty >= h) continue;
+      for (let x = 0; x < r.w; x++) {
+        const tx = r.x + x;
+        if (tx >= 0 && tx < w && r.mask[y * r.w + x]) cel[ty * w + tx] = 0;
+      }
+    }
+  }
+
+  /** Bordes de la máscara (para dibujar las «hormigas»). */
+  _maskEdges(r) {
+    if (r._edges) return r._edges;
+    const e = [], m = (x, y) => x >= 0 && y >= 0 && x < r.w && y < r.h && r.mask[y * r.w + x] === 1;
+    for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) {
+      if (!m(x, y)) continue;
+      if (!m(x, y - 1)) e.push(x, y, x + 1, y);
+      if (!m(x, y + 1)) e.push(x, y + 1, x + 1, y + 1);
+      if (!m(x - 1, y)) e.push(x, y, x, y + 1);
+      if (!m(x + 1, y)) e.push(x + 1, y, x + 1, y + 1);
+    }
+    Object.defineProperty(r, '_edges', { value: e, enumerable: false, configurable: true });
+    return e;
+  }
+
   _readRect(cel, r) {
     const { width: w, height: h } = this.doc;
     const out = new Uint32Array(r.w * r.h);
@@ -596,8 +684,8 @@ export class DrawMode {
     const cel = this.cel();
     const rect = this.sel ? { ...this.sel } : { x: 0, y: 0, w: this.doc.width, h: this.doc.height };
     const base = cel.slice();
-    const px = this._readRect(cel, rect);
-    this._clearRect(base, rect);
+    const px = this._readSel(cel, rect);
+    this._clearSel(base, rect);
     this.stroke = { move: true, before: this._pxState(), base, px, rect, sx: x, sy: y, dx: 0, dy: 0, changed: false, prevSel: this.sel };
   }
 
@@ -622,8 +710,8 @@ export class DrawMode {
     const before = this._pxState();
     const cel = this.cel();
     const rect = this.sel ? { ...this.sel } : { x: 0, y: 0, w: this.doc.width, h: this.doc.height };
-    const px = this._readRect(cel, rect);
-    this._clearRect(cel, rect);
+    const px = this._readSel(cel, rect);
+    this._clearSel(cel, rect);
     this._stamp(cel, px, rect.w, rect.h, rect.x + dx, rect.y + dy);
     if (this.sel) this.sel = { ...rect, x: rect.x + dx, y: rect.y + dy };
     this._recomposite();
@@ -645,7 +733,7 @@ export class DrawMode {
   copySel(silent = false) {
     if (!this.sel) { toast('Primero selecciona un área con la herramienta Selección'); return false; }
     const r = this.sel;
-    this.clip = { ...r, px: this._readRect(this.cel(), r) };
+    this.clip = { ...r, px: this._readSel(this.cel(), r) };
     if (!silent) toast('Copiado. Pégalo en otro fotograma o capa.', 'ok');
     this._updateSelBar();
     return true;
@@ -654,7 +742,7 @@ export class DrawMode {
   cutSel() {
     if (!this._canDraw() || !this.copySel(true)) return;
     const before = this._pxState();
-    this._clearRect(this.cel(), this.sel);
+    this._clearSel(this.cel(), this.sel);
     this._recomposite();
     this._commit(before);
     toast('Recortado', 'ok');
@@ -667,7 +755,7 @@ export class DrawMode {
     const c = this.clip;
     const before = this._pxState();
     this._stamp(this.cel(), c.px, c.w, c.h, c.x, c.y);
-    this.sel = { x: c.x, y: c.y, w: c.w, h: c.h };
+    this.sel = c.mask ? { x: c.x, y: c.y, w: c.w, h: c.h, mask: c.mask } : { x: c.x, y: c.y, w: c.w, h: c.h };
     this._recomposite();
     this._commit(before);
     this.setTool('move');
@@ -676,7 +764,7 @@ export class DrawMode {
   deleteSel() {
     if (!this.sel || !this._canDraw()) return;
     const before = this._pxState();
-    this._clearRect(this.cel(), this.sel);
+    this._clearSel(this.cel(), this.sel);
     this._recomposite();
     this._commit(before);
   }
@@ -687,7 +775,7 @@ export class DrawMode {
     const before = this._pxState();
     const cel = this.cel();
     const r = this.sel ? { ...this.sel } : { x: 0, y: 0, w: this.doc.width, h: this.doc.height };
-    const px = this._readRect(cel, r);
+    const px = this._readSel(cel, r);
     const { w, h } = r;
     let out, nw = w, nh = h;
     if (kind === 'flipH') {
@@ -702,12 +790,23 @@ export class DrawMode {
       out = new Uint32Array(w * h);
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) out[x * nw + (h - 1 - y)] = px[y * w + x];
     }
-    this._clearRect(cel, r);
+    // La máscara del lazo se transforma igual que los píxeles
+    let outMask = null;
+    if (r.mask) {
+      outMask = new Uint8Array(w * h);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const v = r.mask[y * w + x];
+        if (kind === 'flipH') outMask[y * w + (w - 1 - x)] = v;
+        else if (kind === 'flipV') outMask[(h - 1 - y) * w + x] = v;
+        else outMask[x * nw + (h - 1 - y)] = v;
+      }
+    }
+    this._clearSel(cel, r);
     // Al rotar, mantenemos el centro de la selección
     const ox = kind === 'rotate' ? r.x + Math.floor((w - nw) / 2) : r.x;
     const oy = kind === 'rotate' ? r.y + Math.floor((h - nh) / 2) : r.y;
     this._stamp(cel, out, nw, nh, ox, oy);
-    if (this.sel) this.sel = { x: ox, y: oy, w: nw, h: nh };
+    if (this.sel) this.sel = outMask ? { x: ox, y: oy, w: nw, h: nh, mask: outMask } : { x: ox, y: oy, w: nw, h: nh };
     this._recomposite();
     this._commit(before);
   }
@@ -715,7 +814,7 @@ export class DrawMode {
   _updateSelBar() {
     const bar = $('#sel-bar');
     if (!bar) return;
-    const show = !!this.sel || this.tool === 'select' || this.tool === 'move';
+    const show = !!this.sel || this.tool === 'select' || this.tool === 'lasso' || this.tool === 'move';
     bar.hidden = !show;
     if (!show) return;
     const has = !!this.sel;
@@ -727,7 +826,7 @@ export class DrawMode {
       else b.disabled = !has;
     });
     const info = $('#sel-info');
-    if (info) info.textContent = has ? `${this.sel.w}×${this.sel.h}` : (this.tool === 'move' ? 'Capa completa' : 'Arrastra para seleccionar');
+    if (info) info.textContent = has ? `${this.sel.w}×${this.sel.h}` : (this.tool === 'move' ? 'Capa completa' : this.tool === 'lasso' ? 'Dibuja el contorno' : 'Arrastra para seleccionar');
   }
 
   _afterPaint() {
@@ -1524,7 +1623,30 @@ export class DrawMode {
     }
 
     // Selección (líneas discontinuas animadas)
-    if (this.sel && !this.playing) {
+    if (this.sel && this.sel.mask && !this.playing) {
+      const r = this.sel, e = this._maskEdges(r);
+      ctx.save();
+      ctx.beginPath();
+      for (let i = 0; i < e.length; i += 4) {
+        ctx.moveTo(Math.round(x0 + (r.x + e[i]) * v.scale) + 0.5, Math.round(y0 + (r.y + e[i + 1]) * v.scale) + 0.5);
+        ctx.lineTo(Math.round(x0 + (r.x + e[i + 2]) * v.scale) + 0.5, Math.round(y0 + (r.y + e[i + 3]) * v.scale) + 0.5);
+      }
+      ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = '#000'; ctx.stroke();
+      ctx.lineDashOffset = 4.5; ctx.strokeStyle = '#fff'; ctx.stroke();
+      ctx.restore();
+    } else if (this.stroke && this.stroke.lasso) {
+      const pts = this.stroke.pts;
+      ctx.save();
+      ctx.beginPath();
+      pts.forEach(([px, py], i) => { const X = x0 + (px + 0.5) * v.scale, Y = y0 + (py + 0.5) * v.scale; i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); });
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(139,108,255,.15)'; ctx.fill();
+      ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = '#000'; ctx.stroke();
+      ctx.lineDashOffset = 4.5; ctx.strokeStyle = '#fff'; ctx.stroke();
+      ctx.restore();
+    } else if (this.sel && !this.playing) {
       const r = this.sel;
       const rx = Math.round(x0 + r.x * v.scale) + 0.5, ry = Math.round(y0 + r.y * v.scale) + 0.5;
       const rw = Math.round(r.w * v.scale) - 1, rh = Math.round(r.h * v.scale) - 1;
@@ -1737,8 +1859,8 @@ export class DrawMode {
     if (!this.sel) { toast('Primero selecciona una zona con la herramienta Selección (M)'); return; }
     const r = this.sel;
     if (r.w > 64 || r.h > 64) { toast('El pincel puede medir como máximo 64×64'); return; }
-    let px = this._readRect(this.cel(), r);
-    if (!px.some((p) => p !== 0)) px = this._readRect(this.doc.pixels, r);
+    let px = this._readSel(this.cel(), r);
+    if (!px.some((p) => p !== 0)) px = this._readSel(this.doc.pixels, r);
     if (!px.some((p) => p !== 0)) { toast('La selección está vacía'); return; }
     this.brushes.push({ w: r.w, h: r.h, px: Array.from(px) });
     if (this.brushes.length > MAX_BRUSHES) this.brushes.shift();
@@ -2517,7 +2639,7 @@ export class DrawMode {
 
   handleKey(e) {
     const k = e.key.toLowerCase();
-    const map = { b: 'pencil', p: 'pencil', e: 'eraser', f: 'fill', i: 'picker', h: 'pan', m: 'select', v: 'move', l: 'line', r: 'rect', c: 'ellipse', t: 'dither', s: 'shade' };
+    const map = { b: 'pencil', p: 'pencil', e: 'eraser', f: 'fill', i: 'picker', h: 'pan', m: 'select', q: 'lasso', v: 'move', l: 'line', r: 'rect', c: 'ellipse', t: 'dither', s: 'shade' };
     if (map[k]) { this.setTool(map[k]); return true; }
     if (k === 'escape') { this.deselect(); return true; }
     if (k === 'delete' || k === 'backspace') { if (this.sel) { this.deleteSel(); return true; } return false; }

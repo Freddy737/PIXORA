@@ -393,7 +393,7 @@ class App {
       ['Ctrl + O', 'Abrir galería'], ['Espacio + arrastrar', 'Mover el lienzo'], ['Rueda / pellizcar', 'Zoom'],
       ['+ / − / 0', 'Acercar / alejar / ajustar'],
       ['B', 'Pincel / pintar'], ['E', 'Borrador'], ['F', 'Relleno (dibujo)'], ['I o Alt + clic', 'Cuentagotas (dibujo)'],
-      ['H', 'Mano (desplazar la vista)'], ['M', 'Selección (dibujo)'], ['V · flechas', 'Mover selección o capa (1 píxel con flechas)'], ['L / R / C', 'Línea / rectángulo / elipse'], ['Ctrl + C / X / V', 'Copiar / cortar / pegar selección'], ['Ctrl + A · Esc', 'Seleccionar todo · quitar selección'], ['Supr', 'Borrar contenido de la selección'], ['G', 'Cuadrícula (dibujo)'], ['X / Y', 'Espejo horizontal / vertical'],
+      ['H', 'Mano (desplazar la vista)'], ['M', 'Selección (dibujo)'], ['Q', 'Selección de lazo (dibujo)'], ['V · flechas', 'Mover selección o capa (1 píxel con flechas)'], ['L / R / C', 'Línea / rectángulo / elipse'], ['Ctrl + C / X / V', 'Copiar / cortar / pegar selección'], ['Ctrl + A · Esc', 'Seleccionar todo · quitar selección'], ['Supr', 'Borrar contenido de la selección'], ['G', 'Cuadrícula (dibujo)'], ['X / Y', 'Espejo horizontal / vertical'],
       ['[ / ]', 'Tamaño del pincel'], ['Clic derecho', 'Borrar'],
       ['Enter', 'Reproducir / pausar animación'], ['← / →', 'Fotograma anterior / siguiente'],
       ['N / D', 'Nuevo fotograma / duplicar'], ['O', 'Papel cebolla'],
