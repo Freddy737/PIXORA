@@ -31,6 +31,10 @@ export class PixelViewport {
    *   isPanTool()             true si la herramienta activa es "Mover"
    *   onViewChange(view)      cambia zoom/pan
    */
+  /** Nivel del estabilizador global (0 = apagado, 10 = máximo), compartido por todos los modos. */
+  static get stabilizer() { return PixelViewport._stab ?? (PixelViewport._stab = Math.max(0, Math.min(10, parseInt(localStorage.getItem('pxa:stabilizer') || '0', 10) || 0))); }
+  static set stabilizer(v) { PixelViewport._stab = Math.max(0, Math.min(10, v | 0)); try { localStorage.setItem('pxa:stabilizer', String(PixelViewport._stab)); } catch { /* sin almacenamiento */ } }
+
   constructor(host, h) {
     this.host = host;
     this.h = h;
@@ -196,6 +200,30 @@ export class PixelViewport {
     return [e.clientX - r.left, e.clientY - r.top];
   }
 
+  /** Estabilizador: la punta sigue al lápiz «con un hilo», suavizando el temblor. */
+  _stabStep(x, y, e) {
+    const st = this._stab;
+    st.rx = x; st.ry = y;
+    const lvl = PixelViewport.stabilizer;
+    const a = 1 / (1 + lvl * lvl * 0.35);          // 1 = sin suavizado … ~0.03 = muy suave
+    st.x += (x - st.x) * a;
+    st.y += (y - st.y) * a;
+    const [cx, cy] = this.screenToCell(st.x, st.y);
+    this.h.onMove?.(cx, cy, e);
+  }
+
+  /** Al levantar el lápiz, el trazo alcanza el punto final para no quedar corto. */
+  _stabFinish(e) {
+    const st = this._stab;
+    for (let i = 0; i < 60 && Math.hypot(st.rx - st.x, st.ry - st.y) > this.scale * 0.25; i++) {
+      st.x += (st.rx - st.x) * 0.25; st.y += (st.ry - st.y) * 0.25;
+      const [cx, cy] = this.screenToCell(st.x, st.y);
+      this.h.onMove?.(cx, cy, e);
+    }
+    const [cx, cy] = this.screenToCell(st.rx, st.ry);
+    this.h.onMove?.(cx, cy, e);
+  }
+
   /** Termina el trazo de lápiz que quedó en espera. */
   _flushPen() {
     if (!this._penHold) return;
@@ -217,7 +245,7 @@ export class PixelViewport {
       if (e.pointerType !== 'pen') this._flushPen();
       if (this.pointers.size >= 2) {
         // Segundo dedo: cancelamos el trazo en curso y empezamos pellizco.
-        if (this.mode === 'draw') { this.h.onCancel?.(); }
+        if (this.mode === 'draw') { this._stab = null; this.h.onCancel?.(); }
         this._startPinch();
         return;
       }
@@ -239,10 +267,12 @@ export class PixelViewport {
         // Si vuelve a tocar enseguida, continuamos el mismo trazo en lugar de empezar otro.
         clearTimeout(this._penHold.t);
         this._penHold = null;
+        if (this._stab) { this._stabStep(x, y, e); return; }
         this.h.onMove?.(cx, cy, e);
         return;
       }
       this._flushPen();
+      this._stab = (PixelViewport.stabilizer > 0 && this.h.wantsStabilizer?.() !== false) ? { x, y, rx: x, ry: y } : null;
       this.h.onDown?.(cx, cy, e);
     });
 
@@ -264,6 +294,7 @@ export class PixelViewport {
         const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
         for (const ce of evs.length ? evs : [e]) {
           const [lx, ly] = this._local(ce);
+          if (this._stab) { this._stabStep(lx, ly, ce.pointerType ? ce : e); continue; }
           const [ccx, ccy] = this.screenToCell(lx, ly);
           this.h.onMove?.(ccx, ccy, ce.pointerType ? ce : e);
         }
@@ -285,6 +316,7 @@ export class PixelViewport {
       if (this.mode === 'draw' && e.pointerId === this.drawPointer) {
         this.mode = 'idle';
         this.drawPointer = null;
+        if (this._stab && e.type !== 'pointercancel') this._stabFinish(e);
         if (e.pointerType === 'pen') {
           // Lápiz: esperamos un momento por si la punta solo rebotó, y nunca
           // deshacemos el trazo por un «pointercancel» del controlador.

@@ -71,6 +71,7 @@ export class DrawMode {
       onCancel: () => this.onCancel(),
       onHover: (c) => { this.hoverCell = c; this._updateCoords(); },
       isPanTool: () => this.tool === 'pan',
+      wantsStabilizer: () => ['pencil', 'eraser', 'dither', 'shade'].includes(this.tool),
       onViewChange: (v) => { $('#draw-zoom').textContent = Math.round(v.zoom * 100) + '%'; },
     });
 
@@ -2569,6 +2570,10 @@ export class DrawMode {
     // Opciones del pincel
     $('#draw-pixel-perfect').addEventListener('change', (e) => { this.pixelPerfect = e.target.checked; this.saveSession(); });
     $('#draw-pressure').addEventListener('change', (e) => { this.pressure = e.target.checked; this.saveSession(); });
+    const stab = $('#stabilizer'), stabVal = $('#stabilizer-val');
+    const showStab = () => { stabVal.textContent = PixelViewport.stabilizer ? String(PixelViewport.stabilizer) : 'No'; };
+    stab.value = PixelViewport.stabilizer; showStab();
+    stab.addEventListener('input', () => { PixelViewport.stabilizer = +stab.value; showStab(); });
     document.querySelectorAll('#draw-shade-dir button').forEach((b) => b.addEventListener('click', () => this.setShadeDir(+b.dataset.dir)));
 
     // Colores: reemplazar y paletas

@@ -325,6 +325,11 @@
           <div class="brush-list" id="draw-brushes"></div>
           <label class="check"><input type="checkbox" id="brush-mono" /> <span>Pintar el pincel con el color actual</span></label>
           <label class="check"><input type="checkbox" id="draw-pixel-perfect" checked /> <span>Pixel perfect (líneas limpias, sin esquinas dobles)</span></label>
+          <label class="range-row" title="Suaviza los trazos a mano alzada (lápiz, borrador, tramado, sombreado y Color por número)">
+            <span>Estabilizador</span>
+            <input type="range" id="stabilizer" min="0" max="10" step="1" value="0" />
+            <b id="stabilizer-val">No</b>
+          </label>
           <label class="check"><input type="checkbox" id="draw-pressure" checked /> <span>Presión del lápiz cambia el grosor</span></label>
           <div class="shade-row"><span class="small muted">Sombreado</span>
             <div class="segmented" id="draw-shade-dir">
