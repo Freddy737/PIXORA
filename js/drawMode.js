@@ -26,6 +26,7 @@ const MAX_LAYERS = 32;
 const MAX_TOTAL_PX = 48e6;
 // Memoria máxima para deshacer (bytes aproximados)
 const MAX_HISTORY_BYTES = 256e6;
+const MAX_BRUSH = 100;       // tamaño máximo del pincel
 const MAX_BRUSHES = 12;
 const DUR_OPTIONS = [0, 8, 17, 25, 33, 40, 60, 80, 100, 120, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000];
 const MAX_FRAMES = 120;
@@ -95,7 +96,7 @@ export class DrawMode {
           this.onion = !!s.ui.onion;
           if (s.ui.onionCfg) Object.assign(this.onionCfg, s.ui.onionCfg);
           if (hexToInt(s.ui.color) !== null) this.color = hexToInt(s.ui.color);
-          this.brush = clamp(s.ui.brush | 0 || 1, 1, 8);
+          this.brush = clamp(s.ui.brush | 0 || 1, 1, MAX_BRUSH);
           this.mirrorX = !!s.ui.mirrorX; this.mirrorY = !!s.ui.mirrorY;
           this.showGrid = s.ui.showGrid !== false;
           this.pixelPerfect = s.ui.pixelPerfect !== false;
@@ -1801,9 +1802,14 @@ export class DrawMode {
   }
 
   setBrush(n) {
+    n = clamp(Math.round(+n) || 1, 1, MAX_BRUSH);
     this.brush = n;
     this.stamp = null;
     document.querySelectorAll('#draw-brush button').forEach((b) => b.classList.toggle('active', +b.dataset.size === n));
+    const sl = $('#brush-size'), num = $('#brush-size-num');
+    if (sl && +sl.value !== n) sl.value = n;
+    if (num && document.activeElement !== num) num.value = n;
+    this.viewport?.requestRender();
     this._markBrushes();
     this.saveSession();
   }
@@ -2673,9 +2679,9 @@ export class DrawMode {
   }
 
   _brushStep(d) {
-    const sizes = [1, 2, 3, 4, 6];
-    const i = clamp(sizes.indexOf(this.brush) + d, 0, sizes.length - 1);
-    this.setBrush(sizes[i] || 1);
+    // Pasos finos en tamaños chicos y más grandes después
+    const b = this.brush, step = b < 10 ? 1 : b < 30 ? 2 : 5;
+    this.setBrush(b + d * step);
   }
 
   /* =========================================================
@@ -2689,6 +2695,8 @@ export class DrawMode {
     $('#draw-mirror-x').addEventListener('click', () => this.toggleMirror('x'));
     $('#draw-mirror-y').addEventListener('click', () => this.toggleMirror('y'));
     document.querySelectorAll('#draw-brush button').forEach((b) => b.addEventListener('click', () => this.setBrush(+b.dataset.size)));
+    $('#brush-size').addEventListener('input', (e) => this.setBrush(+e.target.value));
+    $('#brush-size-num').addEventListener('change', (e) => this.setBrush(+e.target.value));
 
     $('#draw-color-input').addEventListener('input', (e) => this.setColor(hexToInt(e.target.value), 'picker'));
     $('#draw-hex').addEventListener('input', (e) => {

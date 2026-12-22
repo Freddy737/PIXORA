@@ -308,10 +308,16 @@
           <div class="segmented" id="draw-brush">
             <button data-size="1" class="active">1</button>
             <button data-size="2">2</button>
-            <button data-size="3">3</button>
             <button data-size="4">4</button>
-            <button data-size="6">6</button>
+            <button data-size="8">8</button>
+            <button data-size="16">16</button>
+            <button data-size="32">32</button>
           </div>
+          <label class="range-row" title="Tamaño del pincel (teclas [ y ])">
+            <span>Tamaño</span>
+            <input type="range" id="brush-size" min="1" max="100" step="1" value="1" />
+            <input type="number" id="brush-size-num" class="num-mini" min="1" max="100" value="1" aria-label="Tamaño del pincel" />
+          </label>
           <div class="shade-row"><span class="small muted">Forma</span>
             <div class="segmented" id="draw-brush-shape">
               <button data-shape="square" class="active">Cuadrado</button>
