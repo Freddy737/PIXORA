@@ -196,16 +196,25 @@ export class PixelViewport {
     return [e.clientX - r.left, e.clientY - r.top];
   }
 
+  /** Termina el trazo de lápiz que quedó en espera. */
+  _flushPen() {
+    if (!this._penHold) return;
+    clearTimeout(this._penHold.t);
+    this._penHold = null;
+    this.h.onUp?.();
+  }
+
   _bind() {
     const el = this.host;
     el.addEventListener('contextmenu', (e) => e.preventDefault());
 
     el.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' && e.button > 2) return;
-      el.setPointerCapture?.(e.pointerId);
+      try { el.setPointerCapture?.(e.pointerId); } catch { /* algunos controladores de tableta no lo permiten */ }
       const [x, y] = this._local(e);
       this.pointers.set(e.pointerId, { x, y });
 
+      if (e.pointerType !== 'pen') this._flushPen();
       if (this.pointers.size >= 2) {
         // Segundo dedo: cancelamos el trazo en curso y empezamos pellizco.
         if (this.mode === 'draw') { this.h.onCancel?.(); }
@@ -225,6 +234,15 @@ export class PixelViewport {
       this.mode = 'draw';
       this.drawPointer = e.pointerId;
       const [cx, cy] = this.screenToCell(x, y);
+      if (this._penHold && e.pointerType === 'pen') {
+        // Tabletas (Huion, Wacom…): la punta a veces pierde contacto un instante.
+        // Si vuelve a tocar enseguida, continuamos el mismo trazo en lugar de empezar otro.
+        clearTimeout(this._penHold.t);
+        this._penHold = null;
+        this.h.onMove?.(cx, cy, e);
+        return;
+      }
+      this._flushPen();
       this.h.onDown?.(cx, cy, e);
     });
 
@@ -247,7 +265,7 @@ export class PixelViewport {
         for (const ce of evs.length ? evs : [e]) {
           const [lx, ly] = this._local(ce);
           const [ccx, ccy] = this.screenToCell(lx, ly);
-          this.h.onMove?.(ccx, ccy, e);
+          this.h.onMove?.(ccx, ccy, ce.pointerType ? ce : e);
         }
       }
       if (e.pointerType === 'mouse') {
@@ -267,7 +285,12 @@ export class PixelViewport {
       if (this.mode === 'draw' && e.pointerId === this.drawPointer) {
         this.mode = 'idle';
         this.drawPointer = null;
-        if (e.type === 'pointercancel') this.h.onCancel?.();
+        if (e.pointerType === 'pen') {
+          // Lápiz: esperamos un momento por si la punta solo rebotó, y nunca
+          // deshacemos el trazo por un «pointercancel» del controlador.
+          this._flushPen();
+          this._penHold = { t: setTimeout(() => this._flushPen(), 90) };
+        } else if (e.type === 'pointercancel') this.h.onCancel?.();
         else this.h.onUp?.(e);
       } else if (this.mode === 'pan' && this.pointers.size === 0) {
         this.mode = 'idle';

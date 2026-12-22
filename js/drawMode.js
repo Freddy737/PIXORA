@@ -777,6 +777,7 @@ export class DrawMode {
   }
 
   undo() {
+    this.viewport?._flushPen?.();
     if (this.stroke) return;
     const top = this.history.undoStack[this.history.undoStack.length - 1];
     if (!top) return;
@@ -784,6 +785,7 @@ export class DrawMode {
   }
 
   redo() {
+    this.viewport?._flushPen?.();
     if (this.stroke) return;
     const top = this.history.redoStack[this.history.redoStack.length - 1];
     if (!top) return;
@@ -1576,6 +1578,7 @@ export class DrawMode {
    * Herramientas
    * ========================================================= */
   setTool(t) {
+    this.viewport?._flushPen?.();
     this.tool = t;
     document.querySelectorAll('#view-draw [data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === t));
     this.viewport.updateCursor(t === 'picker' ? 'picker' : t === 'move' ? 'move' : 'draw');
