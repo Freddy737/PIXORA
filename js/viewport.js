@@ -299,7 +299,10 @@ export class PixelViewport {
           this.h.onMove?.(ccx, ccy, ce.pointerType ? ce : e);
         }
       }
-      if (e.pointerType === 'mouse') {
+      if (e.pointerType === 'mouse' || e.pointerType === 'pen') {
+        // Puntero: posición exacta (también con el lápiz flotando sobre la tableta)
+        this.hoverPx = [x, y];
+        if (this.h.wantsPointer?.()) this.requestRender();
         const inside = cx >= 0 && cy >= 0 && cx < this.cols && cy < this.rows;
         const next = inside ? [cx, cy] : null;
         if (String(next) !== String(this.hover)) {
@@ -340,7 +343,8 @@ export class PixelViewport {
     el.addEventListener('pointerup', end);
     el.addEventListener('pointercancel', end);
     el.addEventListener('pointerleave', (e) => {
-      if (e.pointerType === 'mouse' && this.hover) {
+      if (e.pointerType === 'mouse' || e.pointerType === 'pen') { this.hoverPx = null; this.requestRender(); }
+      if ((e.pointerType === 'mouse' || e.pointerType === 'pen') && this.hover && this.mode !== 'draw') {
         this.hover = null;
         this.h.onHover?.(null);
         this.requestRender();

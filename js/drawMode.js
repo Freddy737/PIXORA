@@ -41,6 +41,7 @@ export class DrawMode {
     this.showGrid = true;
     this.pixelPerfect = true;
     this.pressure = true;
+    this.showPointer = true;   // puntero de precisión sobre el lienzo
     this.shadeDir = -1;      // -1 oscurecer, +1 aclarar
     this.playTag = -1;       // etiqueta que se reproduce (-1 = todo)
     this.audio = null;       // pista de audio {id, name, data, el}
@@ -72,6 +73,7 @@ export class DrawMode {
       onHover: (c) => { this.hoverCell = c; this._updateCoords(); },
       isPanTool: () => this.tool === 'pan',
       wantsStabilizer: () => ['pencil', 'eraser', 'dither', 'shade'].includes(this.tool),
+      wantsPointer: () => this.showPointer,
       onViewChange: (v) => { $('#draw-zoom').textContent = Math.round(v.zoom * 100) + '%'; },
     });
 
@@ -96,6 +98,7 @@ export class DrawMode {
           this.showGrid = s.ui.showGrid !== false;
           this.pixelPerfect = s.ui.pixelPerfect !== false;
           this.pressure = s.ui.pressure !== false;
+          this.showPointer = s.ui.showPointer !== false;
           this.shadeDir = s.ui.shadeDir === 1 ? 1 : -1;
           this.audioMuted = !!s.ui.audioMuted;
           this.brushShape = s.ui.brushShape === 'circle' ? 'circle' : 'square';
@@ -1485,14 +1488,15 @@ export class DrawMode {
     ctx.strokeRect(Math.round(x0) - 0.5, Math.round(y0) - 0.5, Math.round(W) + 1, Math.round(H) + 1);
 
     // Vista previa del pincel bajo el cursor
-    if (this.hoverCell && !this.playing && !this.viewport.spaceHeld && ['pencil', 'eraser', 'line', 'rect', 'ellipse', 'dither', 'shade'].includes(this.tool) && !this.stroke) {
+    const drawing = !!this.stroke;
+    if (this.hoverCell && !this.playing && !this.viewport.spaceHeld && ['pencil', 'eraser', 'line', 'rect', 'ellipse', 'dither', 'shade'].includes(this.tool) && (!drawing || (this.showPointer && !this.viewport._stab && ['pencil', 'eraser', 'dither', 'shade'].includes(this.tool)))) {
       const useStamp = this.stamp && ['pencil', 'eraser', 'dither'].includes(this.tool);
       const n = useStamp ? Math.max(this.stamp.w, this.stamp.h) : this.brush, off = useStamp ? Math.floor(n / 2) : Math.floor((n - 1) / 2);
       const [hx, hy] = this.hoverCell;
       for (const [px, py] of this._mirrorPoints(hx, hy)) {
         const bx = (px === hx ? px - off : px + off - n + 1), by = (py === hy ? py - off : py + off - n + 1);
         const rx = x0 + bx * v.scale, ry = y0 + by * v.scale, s = n * v.scale;
-        if (this.tool !== 'eraser' && this.tool !== 'shade') {
+        if (!drawing && this.tool !== 'eraser' && this.tool !== 'shade') {
           ctx.globalAlpha = 0.55;
           ctx.fillStyle = intToHex(this.color);
           ctx.fillRect(rx, ry, s, s);
@@ -1503,6 +1507,30 @@ export class DrawMode {
         ctx.strokeStyle = 'rgba(0,0,0,.6)';
         ctx.strokeRect(rx - 0.5, ry - 0.5, s + 1, s + 1);
       }
+    }
+    // Puntero de precisión (ratón o lápiz flotando) y «hilo» del estabilizador
+    const vpt = this.viewport, hp = vpt.hoverPx;
+    if (this.showPointer && hp && !this.playing && !vpt.spaceHeld && this.tool !== 'pan') {
+      const st = vpt._stab;
+      if (st && drawing) {
+        ctx.strokeStyle = 'rgba(255,255,255,.75)';
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath(); ctx.moveTo(st.rx, st.ry); ctx.lineTo(st.x, st.y); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#8b6cff';
+        ctx.beginPath(); ctx.arc(st.x, st.y, 3, 0, Math.PI * 2); ctx.fill();
+      }
+      const [px, py] = hp, r = 7, g = 3;
+      for (const [col, w] of [['rgba(0,0,0,.75)', 3], ['#fff', 1]]) {
+        ctx.strokeStyle = col; ctx.lineWidth = w;
+        ctx.beginPath();
+        ctx.moveTo(px - r - g, py); ctx.lineTo(px - g, py);
+        ctx.moveTo(px + g, py); ctx.lineTo(px + r + g, py);
+        ctx.moveTo(px, py - r - g); ctx.lineTo(px, py - g);
+        ctx.moveTo(px, py + g); ctx.lineTo(px, py + r + g);
+        ctx.stroke();
+      }
+      ctx.lineWidth = 1;
     }
   }
 
@@ -2419,7 +2447,7 @@ export class DrawMode {
     const ok = saveJSON('session:draw', {
       doc: serializeDraw(this.doc),
       dirty: this.dirty,
-      ui: { color: intToHex(this.color), brush: this.brush, mirrorX: this.mirrorX, mirrorY: this.mirrorY, showGrid: this.showGrid, frame: this.cur, layer: this.layer, onion: this.onion, pixelPerfect: this.pixelPerfect, pressure: this.pressure, shadeDir: this.shadeDir, audioMuted: this.audioMuted, brushShape: this.brushShape, stampMono: this.stampMono, tilePreview: this.tilePreview, tileSnap: this.tileSnap },
+      ui: { color: intToHex(this.color), brush: this.brush, mirrorX: this.mirrorX, mirrorY: this.mirrorY, showGrid: this.showGrid, frame: this.cur, layer: this.layer, onion: this.onion, pixelPerfect: this.pixelPerfect, pressure: this.pressure, showPointer: this.showPointer, shadeDir: this.shadeDir, audioMuted: this.audioMuted, brushShape: this.brushShape, stampMono: this.stampMono, tilePreview: this.tilePreview, tileSnap: this.tileSnap },
     });
     if (!ok && !this._warnedQuota) { this._warnedQuota = true; toast('Almacenamiento lleno: libera espacio en la galería', 'error', 4000); }
   }
@@ -2570,6 +2598,9 @@ export class DrawMode {
     // Opciones del pincel
     $('#draw-pixel-perfect').addEventListener('change', (e) => { this.pixelPerfect = e.target.checked; this.saveSession(); });
     $('#draw-pressure').addEventListener('change', (e) => { this.pressure = e.target.checked; this.saveSession(); });
+    $('#draw-pointer').checked = this.showPointer;
+    $('#draw-pointer').addEventListener('change', (e) => { this.showPointer = e.target.checked; this.viewport.host.classList.toggle('pointer-on', this.showPointer); this.viewport.requestRender(); this.saveSession(); });
+    this.viewport.host.classList.toggle('pointer-on', this.showPointer);
     const stab = $('#stabilizer'), stabVal = $('#stabilizer-val');
     const showStab = () => { stabVal.textContent = PixelViewport.stabilizer ? String(PixelViewport.stabilizer) : 'No'; };
     stab.value = PixelViewport.stabilizer; showStab();

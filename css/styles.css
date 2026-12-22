@@ -208,6 +208,7 @@ main { position: relative; min-height: 0; }
 .stage.cursor-pan { cursor: grab; }
 .stage.cursor-panning { cursor: grabbing; }
 .stage.cursor-draw { cursor: crosshair; }
+.stage.cursor-draw.pointer-on, .stage.cursor-picker.pointer-on { cursor: none; }
 .stage.cursor-picker { cursor: copy; }
 
 .stage-hud {
