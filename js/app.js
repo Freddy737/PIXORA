@@ -3,6 +3,7 @@
  * Gestiona: cambio de modo, barra superior, galería, tema, atajos de
  * teclado, importación/exportación JSON y registro de la PWA.
  */
+import { Pro, FREE } from './pro.js';
 import { isAseprite } from './aseprite.js';
 import { DrawMode } from './drawMode.js';
 import { CbnMode } from './cbnMode.js';
@@ -25,6 +26,9 @@ class App {
     this._bindKeyboard();
     this._bindLifecycle();
     this._updateThemeUI();
+    Pro.onChange(() => this._updateProUI());
+    Pro.init().then(() => this._updateProUI(), () => {});
+    this._updateProUI();
 
     const last = loadJSON('lastMode', 'draw');
     this.setMode(last === 'cbn' ? 'cbn' : 'draw');
@@ -147,6 +151,7 @@ class App {
       if (act === 'export-json') this.exportJSON();
       if (act === 'shortcuts') this.showShortcuts();
       if (act === 'install') this._install();
+      if (act === 'pro') { if (Pro.active) toast('PIXORA Pro está activo. ¡Gracias por tu apoyo! 💜', 'ok'); else Pro.showPaywall(); }
     });
     $('#json-import-file').addEventListener('change', (e) => {
       const f = e.target.files[0];
@@ -172,6 +177,20 @@ class App {
       b.addEventListener('click', () => it.run());
       menu.appendChild(b);
     }
+  }
+
+  /** Menú y etiquetas «PRO» según si Pro está activo. */
+  _updateProUI() {
+    const show = Pro.native || !Pro.active;
+    $('#menu-pro').hidden = !show;
+    $('#menu-pro-label').textContent = Pro.active ? 'PIXORA Pro activo' : 'Desbloquear PIXORA Pro';
+    const tag = (sel, limit) => document.querySelectorAll(sel + ' option').forEach((o) => {
+      const v = parseInt(o.value, 10);
+      if (!o.dataset.base) o.dataset.base = o.textContent;
+      o.textContent = o.dataset.base + (!Pro.active && v > limit ? ' · PRO' : '');
+    });
+    tag('#cbn-grid', FREE.cbnGrid);
+    tag('#cbn-colors', FREE.cbnColors);
   }
 
   /* ---------------- JSON (compartir proyectos) ---------------- */

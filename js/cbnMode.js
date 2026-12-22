@@ -13,6 +13,7 @@
  * resaltado) se escala sin suavizado, y encima se dibujan los números de las
  * celdas visibles usando glifos pre-renderizados (rápido incluso a 128×128).
  */
+import { Pro, FREE } from './pro.js';
 import { PixelViewport } from './viewport.js';
 import { History } from './history.js';
 import {
@@ -151,6 +152,7 @@ export class CbnMode {
       if (!ok) return;
     }
     const p = this.preview;
+    if ((p.cols > FREE.cbnGrid || p.palette.length > FREE.cbnColors) && !Pro.require(`Hojas de más de ${FREE.cbnGrid} de ancho o ${FREE.cbnColors} colores`)) return;
     this.setDoc({
       id: null, name: this.srcName || 'Mi hoja', cols: p.cols, rows: p.rows,
       palette: p.palette.slice(), target: p.target.slice(), painted: new Int16Array(p.cols * p.rows).fill(-1),

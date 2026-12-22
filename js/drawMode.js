@@ -17,6 +17,7 @@ import { TimelapseRecorder, emptyTimelapse } from './timelapse.js';
 import { openSpeedArt, pickMime } from './speedart.js';
 import { compositeInto, compositePixel, ensureLayers, TAG_COLORS, BLEND_MODES, blendPixel, referenceInto } from './layers.js';
 import { exportAseprite, importAseprite } from './aseprite.js';
+import { Pro, FREE } from './pro.js';
 
 const $ = (s) => document.querySelector(s);
 const MAX_SIZE = 1024;
@@ -1000,6 +1001,7 @@ export class DrawMode {
 
   addLayer(props = {}) {
     if (this.doc.layers.length >= MAX_LAYERS) { toast(`Máximo ${MAX_LAYERS} capas`); return; }
+    if (this.doc.layers.length >= FREE.layers && !Pro.require(`Más de ${FREE.layers} capas`)) return;
     if (!this._memOk(this.doc.cels.length * (this.doc.layers.length + 1))) return;
     const n = this.doc.width * this.doc.height;
     this._structural(() => {
@@ -1014,6 +1016,7 @@ export class DrawMode {
 
   duplicateLayer() {
     if (this.doc.layers.length >= MAX_LAYERS) { toast(`Máximo ${MAX_LAYERS} capas`); return; }
+    if (this.doc.layers.length >= FREE.layers && !Pro.require(`Más de ${FREE.layers} capas`)) return;
     if (!this._memOk(this.doc.cels.length * (this.doc.layers.length + 1))) return;
     this._structural(() => {
       const d = this.doc, at = this.layer + 1;
@@ -1129,6 +1132,7 @@ export class DrawMode {
 
   /** Modo de fusión de la capa activa. */
   setLayerBlend(mode) {
+    if (mode !== 'normal' && !Pro.require('Los modos de fusión')) { $('#layer-blend').value = this.doc.layers[this.layer].blend || 'normal'; return; }
     this._structural(() => {
       const l = this.doc.layers[this.layer];
       if (mode === 'normal') delete l.blend; else l.blend = mode;
@@ -1137,12 +1141,14 @@ export class DrawMode {
 
   /** Capa de referencia: se ve mientras dibujas, pero no sale en lo que exportas. */
   setLayerRef(on) {
+    if (on && !Pro.require('La capa de referencia')) { $('#layer-ref').checked = false; return; }
     this._structural(() => { this.doc.layers[this.layer].ref = !!on; });
     toast(on ? 'Capa de referencia: se ve, pero no se exporta' : 'La capa vuelve a formar parte del dibujo');
   }
 
   /** Carga una imagen en una nueva capa de referencia, ajustada al lienzo. */
   async addReferenceImage(file) {
+    if (!Pro.require('La capa de referencia')) return;
     try {
       const img = await loadImageFromFile(file);
       const { width: W, height: H } = this.doc;
@@ -1714,6 +1720,7 @@ export class DrawMode {
       this._buildIndexed();
       return;
     }
+    if (!Pro.require('El modo indexado')) { $('#idx-toggle').checked = false; return; }
     const used = this._usedColors();
     let pal = used.length ? used.slice(0, 256) : DEFAULT_PALETTE.map((h) => hexToInt(h) >>> 0);
     if (used.length > 256 && !(await confirmDialog(`El dibujo usa ${used.length} colores. Los menos usados se cambiarán por el más parecido de 256.`, { title: 'Modo indexado', ok: 'Continuar' }))) { $('#idx-toggle').checked = false; return; }
@@ -1820,6 +1827,7 @@ export class DrawMode {
   }
 
   async askTiles() {
+    if (!this.doc.tile && !Pro.require('El modo mosaico')) return;
     const t = this.doc.tile || { w: 16, h: 16 };
     const sizes = [8, 16, 24, 32, 48, 64];
     const opt = (v) => sizes.map((s) => `<option value="${s}" ${s === v ? 'selected' : ''}>${s} px</option>`).join('');
@@ -1885,6 +1893,7 @@ export class DrawMode {
 
   /* ---------- Archivos de Aseprite ---------- */
   async exportAseprite() {
+    if (!Pro.require('Guardar archivos .aseprite')) return;
     try {
       const blob = await exportAseprite(this.doc);
       downloadBlob(blob, `${sanitizeFilename(this.doc.name || 'pixel-art')}.aseprite`);
@@ -1894,6 +1903,7 @@ export class DrawMode {
   }
 
   async openAseprite(buf, fileName = '') {
+    if (!Pro.require('Abrir archivos .aseprite')) return false;
     const d = await importAseprite(buf, { maxSize: MAX_SIZE, maxFrames: MAX_FRAMES, maxLayers: MAX_LAYERS });
     if (d.cels.length * d.layers.length * d.width * d.height > MAX_TOTAL_PX) throw new Error('El archivo es demasiado grande para este dispositivo');
     const doc = { id: null, name: fileName.replace(/\.(aseprite|ase)$/i, ''), width: d.width, height: d.height, layers: d.layers, cels: d.cels, frames: d.cels.map(() => new Uint32Array(d.width * d.height)), durs: d.durs, fps: d.fps, tags: d.tags, loop: d.loop };
@@ -1975,6 +1985,7 @@ export class DrawMode {
       },
     });
     if (!res) return;
+    if ((res[0] > FREE.canvas || res[1] > FREE.canvas) && !Pro.require(`Lienzos de más de ${FREE.canvas}×${FREE.canvas}`)) return;
     this.newDoc(res[0], res[1]);
     toast(`Lienzo de ${res[0]}×${res[1]} creado`, 'ok');
   }
@@ -2104,14 +2115,15 @@ export class DrawMode {
       const img = await loadImageFromFile(file);
       let w = img.width, h = img.height;
       let rgba;
-      if (w <= MAX_SIZE && h <= MAX_SIZE) {
+      const lim = Pro.active ? MAX_SIZE : FREE.canvas;
+      if (w <= lim && h <= lim) {
         // Copia 1:1 sin suavizado: ideal para pixel art existente.
         const { ctx } = makeCanvas(w, h);
         ctx.drawImage(img, 0, 0);
         rgba = ctx.getImageData(0, 0, w, h).data;
       } else {
         // Imagen grande: la reducimos a máx. 128 px de lado.
-        const s = 128 / Math.max(w, h);
+        const s = Math.min(128, lim) / Math.max(w, h);
         const nw = Math.max(1, Math.round(w * s)), nh = Math.max(1, Math.round(h * s));
         rgba = pixelate(img, nw, nh);
         toast(`Imagen reducida de ${w}×${h} a ${nw}×${nh} píxeles`);
@@ -2162,13 +2174,13 @@ export class DrawMode {
       items.push(
         { label: 'Video de la animación…', sub: this.audio ? 'MP4 con tu audio, listo para redes' : 'MP4 listo para redes', icon: 'i-film', run: () => this.askExportVideo() },
         { label: 'GIF animado…', sub: `${n} fotogramas a ${this.doc.fps} FPS`, icon: 'i-film', run: () => this.askExportAnim('gif') },
-        { label: 'Hoja de sprites + JSON…', sub: 'Para Unity, Godot, GameMaker…', icon: 'i-grid', run: () => this.askExportAnim('sheet') },
+        { label: 'Hoja de sprites + JSON…' + (Pro.active ? '' : ' · PRO'), sub: 'Para Unity, Godot, GameMaker…', icon: 'i-grid', run: () => this.askExportAnim('sheet') },
       );
     }
     items.push(
       { label: n > 1 ? 'PNG del fotograma actual…' : 'Descargar PNG…', sub: 'Elige la escala (píxeles nítidos)', icon: 'i-image', run: () => this.askDownloadPNG() },
       { label: 'Descargar PNG 1:1', sub: `${this.doc.width}×${this.doc.height} px, tamaño original`, icon: 'i-download', run: () => this.downloadPNG(1) },
-      { label: 'Archivo Aseprite (.aseprite)', sub: 'Capas, fotogramas y etiquetas para Aseprite, LibreSprite…', icon: 'i-layers', run: () => this.exportAseprite() },
+      { label: 'Archivo Aseprite (.aseprite)' + (Pro.active ? '' : ' · PRO'), sub: 'Capas, fotogramas y etiquetas para Aseprite, LibreSprite…', icon: 'i-layers', run: () => this.exportAseprite() },
       ...(this.doc.tile ? [{ label: 'Tileset + mapa (Tiled)', sub: `Mosaicos únicos de ${this.doc.tile.w}×${this.doc.tile.h} y mapa .tmj`, icon: 'i-grid', run: () => this.exportTileset() }] : []),
       { label: 'Proyecto (JSON)', sub: 'Para compartir o importar', icon: 'i-share', run: () => this.app.exportJSON() },
     );
@@ -2190,6 +2202,7 @@ export class DrawMode {
 
   /** Exporta la animación como GIF o como hoja de sprites. */
   async askExportAnim(kind) {
+    if (kind === 'sheet' && !Pro.require('La hoja de sprites + JSON')) return;
     const { width: w, height: h } = this.doc;
     const maxSide = kind === 'gif' ? 1024 : 4096;
     const scales = [1, 2, 4, 8, 16].filter((s) => Math.max(w, h) * s <= maxSide);
@@ -2318,6 +2331,7 @@ export class DrawMode {
       ctx.fillStyle = opts.bg; ctx.fillRect(0, 0, W, H);
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(frames[seq[k]], 0, 0, w * opts.scale, h * opts.scale);
+      if (!Pro.active) drawWatermark(ctx, W, H);
     };
     draw(0);
     const stream = canvas.captureStream(clamp(Math.ceil(1000 / Math.min(...delays)), 30, 120));
@@ -2661,3 +2675,19 @@ function parsePalette(text) {
 
 /** Redondea al par superior (los videos H.264 necesitan dimensiones pares). */
 function evenUp(v) { return Math.max(2, Math.ceil(v / 2) * 2); }
+
+/** Marca «Hecho con PIXORA» de la versión gratis (esquina inferior derecha). */
+export function drawWatermark(ctx, W, H) {
+  const fs = Math.max(10, Math.round(Math.min(W, H) * 0.045));
+  ctx.save();
+  ctx.font = `800 ${fs}px Inter, system-ui, sans-serif`;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'bottom';
+  ctx.lineWidth = Math.max(2, fs / 6);
+  ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  const x = W - fs * 0.6, y = H - fs * 0.5;
+  ctx.strokeText('Hecho con PIXORA', x, y);
+  ctx.fillText('Hecho con PIXORA', x, y);
+  ctx.restore();
+}

@@ -2,6 +2,7 @@
  * Ventana de Speed art: reproduce en cámara rápida cómo se hizo un dibujo
  * y lo exporta como video (MP4 o WebM, según el navegador) o como GIF.
  */
+import { Pro } from './pro.js';
 import { applyStep, formatDuration } from './timelapse.js';
 import { encodeGIF } from './animation.js';
 import { showDialog, toast } from './ui.js';
@@ -202,10 +203,13 @@ class Player {
     ctx.textAlign = 'right';
     ctx.fillStyle = '#c9bfff';
     ctx.font = '700 44px Inter, system-ui, sans-serif';
-    ctx.fillText('SPEED ART', VW - 60, 1170);
-    ctx.fillStyle = '#ffffff';
-    ctx.font = '900 54px Inter, system-ui, sans-serif';
-    ctx.fillText('PIXORA', VW - 60, 1228);
+    ctx.fillText('SPEED ART', VW - 60, Pro.active ? 1215 : 1170);
+    if (!Pro.active) {
+      // Versión gratis: marca de PIXORA
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 54px Inter, system-ui, sans-serif';
+      ctx.fillText('PIXORA', VW - 60, 1228);
+    }
     ctx.textAlign = 'left';
     ctx.fillStyle = 'rgba(255,255,255,0.55)';
     ctx.font = '600 34px Inter, system-ui, sans-serif';
