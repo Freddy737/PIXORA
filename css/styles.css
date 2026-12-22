@@ -683,3 +683,6 @@ kbd { font-family: ui-monospace, monospace; font-size: 12px; background: var(--s
 .paywall .pw-list { margin: 0 0 10px; padding-left: 0; list-style: none; display: grid; gap: 6px; }
 .paywall .pw-list li { padding-left: 24px; position: relative; }
 .paywall .pw-list li::before { content: '✓'; position: absolute; left: 4px; color: var(--accent); font-weight: 900; }
+
+.field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+#tl-onion-cfg { width: 22px; min-width: 22px; padding: 0; margin-left: -4px; font-size: 12px; }

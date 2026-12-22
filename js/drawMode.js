@@ -55,6 +55,7 @@ export class DrawMode {
     this.sel = null;         // selección {x, y, w, h}
     this.clip = null;        // portapapeles interno {x, y, w, h, px}
     this.onion = false;      // papel cebolla
+    this.onionCfg = { before: 1, after: 1, opacity: 40, tint: true, wrap: false, layer: false }; // ajustes del papel cebolla
     this.playing = false;
     this.brushShape = 'square';                 // forma del pincel: cuadrado o círculo
     this.stamp = null;                          // pincel personalizado {w, h, px}
@@ -92,6 +93,7 @@ export class DrawMode {
         this.setDoc(d, { keepHistory: false });
         if (s.ui) {
           this.onion = !!s.ui.onion;
+          if (s.ui.onionCfg) Object.assign(this.onionCfg, s.ui.onionCfg);
           if (hexToInt(s.ui.color) !== null) this.color = hexToInt(s.ui.color);
           this.brush = clamp(s.ui.brush | 0 || 1, 1, 8);
           this.mirrorX = !!s.ui.mirrorX; this.mirrorY = !!s.ui.mirrorY;
@@ -1363,14 +1365,66 @@ export class DrawMode {
     $('#tl-right').disabled = this.cur >= n - 1;
   }
 
-  /** Lienzos semitransparentes del fotograma anterior y siguiente. */
+  /** Papel cebolla: fotogramas anteriores (rojo) y siguientes (verde), cada vez más tenues. */
   _onionLayers() {
-    if (this._onionCache) return this._onionCache;
-    const fr = this.doc.frames, w = this.doc.width, h = this.doc.height;
-    const prev = this.cur > 0 ? pixelsToCanvas(fr[this.cur - 1], w, h, 1) : null;
-    const next = this.cur < fr.length - 1 ? pixelsToCanvas(fr[this.cur + 1], w, h, 1) : null;
-    this._onionCache = { prev, next };
+    const cfg = this.onionCfg;
+    const key = [this.cur, this.layer, cfg.before, cfg.after, cfg.tint, cfg.wrap, cfg.layer, this.doc.frames.length].join();
+    if (this._onionCache && this._onionCache.key === key) return this._onionCache;
+    const n = this.doc.frames.length, w = this.doc.width, h = this.doc.height;
+    const list = [];
+    const add = (k, dir) => {
+      let f = this.cur + dir * k;
+      if (cfg.wrap) f = ((f % n) + n) % n; else if (f < 0 || f >= n) return;
+      if (f === this.cur) return;
+      const px = cfg.layer ? this.doc.cels[f][this.layer] : this.doc.frames[f];
+      const c = pixelsToCanvas(px, w, h, 1);
+      if (cfg.tint) {
+        const g = c.getContext('2d');
+        g.globalCompositeOperation = 'source-atop';
+        g.fillStyle = dir < 0 ? 'rgba(255,60,90,.8)' : 'rgba(40,220,140,.8)';
+        g.fillRect(0, 0, w, h);
+      }
+      list.push({ c, k, dir });
+    };
+    for (let k = Math.max(cfg.before, cfg.after); k >= 1; k--) {   // los lejanos primero (quedan debajo)
+      if (k <= cfg.after) add(k, 1);
+      if (k <= cfg.before) add(k, -1);
+    }
+    this._onionCache = { key, list };
     return this._onionCache;
+  }
+
+  /** Ventana de ajustes del papel cebolla. */
+  async askOnionSettings() {
+    const cfg = this.onionCfg;
+    const opts = (sel) => [0, 1, 2, 3, 4, 5].map((v) => `<option value="${v}"${v === sel ? ' selected' : ''}>${v}</option>`).join('');
+    const body = document.createElement('div');
+    body.innerHTML = `
+      <div class="field-row">
+        <label class="field"><span>Fotogramas antes</span><select id="on-before">${opts(cfg.before)}</select></label>
+        <label class="field"><span>Fotogramas después</span><select id="on-after">${opts(cfg.after)}</select></label>
+      </div>
+      <label class="range-row"><span>Opacidad</span><input type="range" id="on-op" min="10" max="90" step="5" value="${cfg.opacity}"><b id="on-op-v">${cfg.opacity}%</b></label>
+      <label class="check"><input type="checkbox" id="on-tint"${cfg.tint ? ' checked' : ''}> <span>Colores: anteriores en rojo, siguientes en verde</span></label>
+      <label class="check"><input type="checkbox" id="on-wrap"${cfg.wrap ? ' checked' : ''}> <span>Bucle: el último fotograma se ve desde el primero</span></label>
+      <label class="check"><input type="checkbox" id="on-layer"${cfg.layer ? ' checked' : ''}> <span>Solo la capa activa</span></label>
+      <p class="muted small">Atajo: tecla O para activar o desactivar.</p>`;
+    const live = () => {
+      cfg.before = +body.querySelector('#on-before').value;
+      cfg.after = +body.querySelector('#on-after').value;
+      cfg.opacity = +body.querySelector('#on-op').value;
+      cfg.tint = body.querySelector('#on-tint').checked;
+      cfg.wrap = body.querySelector('#on-wrap').checked;
+      cfg.layer = body.querySelector('#on-layer').checked;
+      body.querySelector('#on-op-v').textContent = cfg.opacity + '%';
+      this._onionCache = null;
+      if (!this.onion) this.toggleOnion(true);
+      this.viewport.requestRender();
+    };
+    body.addEventListener('input', live);
+    body.addEventListener('change', live);
+    await showDialog({ title: 'Papel cebolla', body, actions: [{ label: 'Listo', value: null, variant: 'primary' }] });
+    this.saveSession();
   }
 
   /* =========================================================
@@ -1398,9 +1452,12 @@ export class DrawMode {
     } else {
       // Papel cebolla: fotograma anterior y siguiente en transparencia
       if (this.onion && this.doc.frames.length > 1) {
-        const { prev, next } = this._onionLayers();
-        if (next) { ctx.globalAlpha = 0.18; ctx.drawImage(next, x0, y0, W, H); }
-        if (prev) { ctx.globalAlpha = 0.35; ctx.drawImage(prev, x0, y0, W, H); }
+        const { list } = this._onionLayers(), cfg = this.onionCfg;
+        for (const { c, k, dir } of list) {
+          const span = dir < 0 ? cfg.before : cfg.after;
+          ctx.globalAlpha = (cfg.opacity / 100) * (1 - (k - 1) / (span + 1)) * (dir < 0 ? 1 : 0.75);
+          ctx.drawImage(c, x0, y0, W, H);
+        }
         ctx.globalAlpha = 1;
       }
       // Capa de referencia (debajo del dibujo, semitransparente)
@@ -2447,7 +2504,7 @@ export class DrawMode {
     const ok = saveJSON('session:draw', {
       doc: serializeDraw(this.doc),
       dirty: this.dirty,
-      ui: { color: intToHex(this.color), brush: this.brush, mirrorX: this.mirrorX, mirrorY: this.mirrorY, showGrid: this.showGrid, frame: this.cur, layer: this.layer, onion: this.onion, pixelPerfect: this.pixelPerfect, pressure: this.pressure, showPointer: this.showPointer, shadeDir: this.shadeDir, audioMuted: this.audioMuted, brushShape: this.brushShape, stampMono: this.stampMono, tilePreview: this.tilePreview, tileSnap: this.tileSnap },
+      ui: { color: intToHex(this.color), brush: this.brush, mirrorX: this.mirrorX, mirrorY: this.mirrorY, showGrid: this.showGrid, frame: this.cur, layer: this.layer, onion: this.onion, onionCfg: this.onionCfg, pixelPerfect: this.pixelPerfect, pressure: this.pressure, showPointer: this.showPointer, shadeDir: this.shadeDir, audioMuted: this.audioMuted, brushShape: this.brushShape, stampMono: this.stampMono, tilePreview: this.tilePreview, tileSnap: this.tileSnap },
     });
     if (!ok && !this._warnedQuota) { this._warnedQuota = true; toast('Almacenamiento lleno: libera espacio en la galería', 'error', 4000); }
   }
@@ -2549,6 +2606,7 @@ export class DrawMode {
     $('#tl-fps').addEventListener('change', (e) => this.setFps(+e.target.value));
     $('#tl-loop').addEventListener('click', () => this.toggleLoopMode());
     $('#tl-onion').addEventListener('click', () => this.toggleOnion());
+    $('#tl-onion-cfg').addEventListener('click', () => this.askOnionSettings());
     $('#tl-add').addEventListener('click', () => this.addFrame(false));
     $('#tl-dup').addEventListener('click', () => this.addFrame(true));
     $('#tl-left').addEventListener('click', () => this.moveFrame(-1));
