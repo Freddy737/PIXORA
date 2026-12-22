@@ -64,7 +64,12 @@ export class DrawMode {
     this.brushes = (loadJSON('brushes', []) || []).filter((b) => b && b.w > 0 && b.h > 0 && Array.isArray(b.px) && b.px.length === b.w * b.h);
     this.tilePreview = false;                   // vista repetida 3×3 (mosaicos sin costuras)
     this.tileSnap = true;                       // la selección se ajusta a los mosaicos
-    this.saveSession = debounce(() => this._saveSession(), 500);
+    // Guardado automático: espera a que dejes de dibujar y usa el tiempo libre del navegador
+    this.saveSession = debounce(() => {
+      if (this.stroke) { this.saveSession(); return; }
+      const run = () => { try { this._saveSession(); } catch (err) { console.warn('No se pudo guardar la sesión', err); } };
+      if (window.requestIdleCallback) requestIdleCallback(run, { timeout: 2000 }); else run();
+    }, 1200);
 
     this.viewport = new PixelViewport($('#draw-stage'), {
       render: (ctx, v) => this.render(ctx, v),
@@ -862,13 +867,22 @@ export class DrawMode {
     return false;
   }
 
+  /** Las miniaturas se actualizan al terminar de dibujar, sin frenar el trazo siguiente. */
+  _scheduleThumbs() {
+    clearTimeout(this._thumbT);
+    this._thumbT = setTimeout(() => {
+      if (this.stroke) { this._scheduleThumbs(); return; }
+      this._updateThumb(this.cur);
+      this._updateLayerThumbs(this.layer);
+    }, 150);
+  }
+
   _commit(before) {
     this.history.push(before);
     this._pruneHistory();
     this.dirty = true;
     this._updateUndoUI();
-    this._updateThumb(this.cur);
-    this._updateLayerThumbs();
+    this._scheduleThumbs();
     this.viewport.requestRender();
     this.tl.record();
     this.saveSession();
@@ -1319,14 +1333,15 @@ export class DrawMode {
   }
 
   _layerThumb(i) {
-    const c = pixelsToCanvas(this.doc.cels[this.cur][i], this.doc.width, this.doc.height, 1);
+    const c = smallThumb(this.doc.cels[this.cur][i], this.doc.width, this.doc.height, 64);
     c.className = 'layer-thumb';
     return c;
   }
 
-  _updateLayerThumbs() {
+  _updateLayerThumbs(only = null) {
     document.querySelectorAll('#layers-list .layer-row').forEach((row) => {
       const i = +row.dataset.i;
+      if (only !== null && i !== only) return;
       if (!this.doc.cels[this.cur] || !this.doc.cels[this.cur][i]) return;
       row.querySelector('canvas').replaceWith(this._layerThumb(i));
     });
@@ -1445,7 +1460,7 @@ export class DrawMode {
   }
 
   _thumbCanvas(f) {
-    const c = pixelsToCanvas(f, this.doc.width, this.doc.height, 1);
+    const c = smallThumb(f, this.doc.width, this.doc.height, 76);
     const k = 38 / Math.max(this.doc.width, this.doc.height);
     c.style.width = Math.max(1, Math.round(this.doc.width * k)) + 'px';
     c.style.height = Math.max(1, Math.round(this.doc.height * k)) + 'px';
@@ -2637,7 +2652,7 @@ export class DrawMode {
     if (!ok && !this._warnedQuota) { this._warnedQuota = true; toast('Almacenamiento lleno: libera espacio en la galería', 'error', 4000); }
   }
 
-  flush() { this.saveSession.flush(); }
+  flush() { try { this._saveSession(); } catch (err) { console.warn(err); } }  // al salir: guardado inmediato
 
   activate() { this.viewport._resize(); }
 
@@ -2917,4 +2932,21 @@ export function drawWatermark(ctx, W, H) {
   ctx.strokeText('Hecho con PIXORA', x, y);
   ctx.fillText('Hecho con PIXORA', x, y);
   ctx.restore();
+}
+
+/** Miniatura reducida directamente (sin crear un lienzo del tamaño completo). */
+function smallThumb(px, w, h, max) {
+  const k = Math.min(1, max / Math.max(w, h));
+  const tw = Math.max(1, Math.round(w * k)), th = Math.max(1, Math.round(h * k));
+  const { canvas, ctx } = makeCanvas(tw, th);
+  const img = ctx.createImageData(tw, th), d = img.data;
+  for (let y = 0; y < th; y++) {
+    const sy = Math.min(h - 1, Math.floor((y + 0.5) / k)) * w;
+    for (let x = 0; x < tw; x++) {
+      const v = px[sy + Math.min(w - 1, Math.floor((x + 0.5) / k))], j = (y * tw + x) * 4;
+      d[j] = (v >>> 16) & 255; d[j + 1] = (v >>> 8) & 255; d[j + 2] = v & 255; d[j + 3] = (v >>> 24) & 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas;
 }

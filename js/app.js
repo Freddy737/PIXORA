@@ -26,6 +26,14 @@ class App {
     this._bindKeyboard();
     this._bindLifecycle();
     this._updateThemeUI();
+    // Si algo falla, avisamos una vez en lugar de dejar la app trabada
+    const oops = (err) => {
+      console.error(err);
+      if (this.draw && this.draw.stroke) { try { this.draw.onCancel(); } catch { /* nada */ } }
+      if (!this._oopsShown) { this._oopsShown = true; toast('Algo salió mal, pero tu dibujo sigue a salvo. Si notas algo raro, recarga la página.', 'error', 5000); setTimeout(() => { this._oopsShown = false; }, 15000); }
+    };
+    window.addEventListener('error', (e) => { if (e.error) oops(e.error); });
+    window.addEventListener('unhandledrejection', (e) => oops(e.reason));
     Pro.onChange(() => this._updateProUI());
     Pro.init().then(() => this._updateProUI(), () => {});
     this._updateProUI();
