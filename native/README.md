@@ -2,7 +2,7 @@
 
 Esta carpeta empaqueta la app web de la raíz del repositorio como app nativa de Android para Google Play.
 
-- `scripts/copy-web.mjs` copia `index.html`, `css/`, `js/`, `icons/` y el manifest a `www/`.
+- `scripts/copy-web.mjs` copia `index.html`, `privacidad.html`, `css/`, `js/`, `icons/` y el manifest a `www/`.
 - `android/` es el proyecto nativo generado por Capacitor (id `io.github.freddy737.pixora`).
 - La compilación la hace GitHub Actions (`.github/workflows/android.yml`) en cada cambio de la app:
   - siempre un **APK de prueba** (debug);
