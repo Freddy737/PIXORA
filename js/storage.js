@@ -23,7 +23,8 @@ const cache = new Map();       // clave → texto JSON
 const pending = new Map();     // escrituras en cola (null = borrar)
 let db = null;
 let flushTimer = 0;
-const KEEP_IN_LOCAL = new Set(['theme']);   // se lee antes de cargar la app
+// Claves que se leen directamente de localStorage: no se migran a IndexedDB
+const KEEP_IN_LOCAL = new Set(['theme', 'accent', 'stabilizer', 'pro', 'pro-code']);
 
 function idbOpen() {
   return new Promise((res, rej) => {
