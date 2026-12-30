@@ -1,7 +1,7 @@
 /**
  * Modo Dibujo Libre: editor de pixel art.
  */
-import { PixelViewport, makeCheckerPattern } from './viewport.js';
+import { PixelViewport, StaticLayer, makeCheckerPattern, softShadow } from './viewport.js';
 import { History } from './history.js';
 import { DEFAULT_PALETTE } from './palettes.js';
 import {
@@ -67,10 +67,11 @@ export class DrawMode {
     // Guardado automático: espera a que dejes de dibujar y usa el tiempo libre del navegador
     this.saveSession = debounce(() => {
       if (this.stroke) { this.saveSession(); return; }
-      const run = () => { try { this._saveSession(); } catch (err) { console.warn('No se pudo guardar la sesión', err); } };
+      const run = () => { if (this.stroke) { this.saveSession(); return; } try { this._saveSession(); } catch (err) { console.warn('No se pudo guardar la sesión', err); } };
       if (window.requestIdleCallback) requestIdleCallback(run, { timeout: 2000 }); else run();
     }, 1200);
 
+    this.gridLayer = new StaticLayer();
     this.viewport = new PixelViewport($('#draw-stage'), {
       render: (ctx, v) => this.render(ctx, v),
       onDown: (x, y, e) => this.onDown(x, y, e),
@@ -264,6 +265,7 @@ export class DrawMode {
     this._refValid = false;
     pixelsToImageData(this.doc.pixels, this.doc.width, this.doc.height, this.imgData);
     this.imgDirty = true;
+    this.dirtyBox = null;   // todo el lienzo
     this.viewport.requestRender();
   }
 
@@ -278,13 +280,20 @@ export class DrawMode {
     cel[i] = c;
     if (this.doc.layers[this.layer].ref) this._refValid = false;
     // Actualizamos solo este píxel de la imagen combinada
-    const v = compositePixel(this.doc.cels[this.cur], this.doc.layers, i);
+    const layers = this.doc.layers, L0 = layers[0];
+    const v = layers.length === 1 && L0.visible && !L0.ref && !(L0.opacity < 1) && (!L0.blend || L0.blend === 'normal')
+      ? c : compositePixel(this.doc.cels[this.cur], layers, i);
     const fr = this.doc.frames[this.cur];
     if (fr[i] !== v) {
       fr[i] = v;
       const d = this.imgData.data, j = i * 4;
       d[j] = (v >>> 16) & 255; d[j + 1] = (v >>> 8) & 255; d[j + 2] = v & 255; d[j + 3] = (v >>> 24) & 255;
-      this.imgDirty = true;
+      // Solo se vuelve a subir la zona tocada
+      if (!this.imgDirty) { this.imgDirty = true; this.dirtyBox = [x, y, x, y]; } else if (this.dirtyBox) {
+        const b = this.dirtyBox;
+        if (x < b[0]) b[0] = x; else if (x > b[2]) b[2] = x;
+        if (y < b[1]) b[1] = y; else if (y > b[3]) b[3] = y;
+      }
     }
     return true;
   }
@@ -299,21 +308,48 @@ export class DrawMode {
     return pts;
   }
 
-  /** Aplica el pincel (cuadrado de brush×brush) en una celda. */
-  _plot(x, y, c, n = this.brush, paint = null) {
+  /** Filas del pincel: [primera, última] columna pintada en cada fila (cuadrado o círculo). */
+  _brushSpans(n) {
+    const round = this.brushShape === 'circle' && n >= 3;
+    const key = n + (round ? 'c' : 's');
+    if (this._spans && this._spans.key === key) return this._spans;
+    const r2 = (n / 2) ** 2 - 0.5, a = [], b = [];
+    for (let dy = 0; dy < n; dy++) {
+      let i0 = 0;
+      if (round) while (i0 < n && (i0 + 0.5 - n / 2) ** 2 + (dy + 0.5 - n / 2) ** 2 > r2) i0++;
+      a.push(i0); b.push(n - 1 - i0);
+    }
+    return (this._spans = { key, a, b });
+  }
+
+  /**
+   * Aplica el pincel en una celda. "prev" es la celda anterior del mismo trazo y
+   * tamaño: lo que ya cubrió no se repite, así un pincel grande es igual de ágil.
+   */
+  _plot(x, y, c, n = this.brush, paint = null, prev = null) {
     const st = this.stroke;
     if (this.stamp && st && !st.shape && (st.tool === 'pencil' || st.tool === 'eraser' || st.tool === 'dither')) return this._plotStamp(x, y, c, paint);
     const off = Math.floor((n - 1) / 2);
-    const round = this.brushShape === 'circle' && n >= 3;
-    const r2 = (n / 2) ** 2 - 0.5;
+    const { a, b } = this._brushSpans(n);
+    const pts = this._mirrorPoints(x, y), old = prev ? this._mirrorPoints(prev[0], prev[1]) : null;
     let changed = false;
-    for (const [px, py] of this._mirrorPoints(x, y)) {
+    for (let m = 0; m < pts.length; m++) {
+      const [px, py] = pts[m];
+      // Para el espejo, el pincel se refleja también (por eso restamos)
+      const fx = px !== x, fy = py !== y;
+      const ox = old ? old[m][0] : 0, oy = old ? old[m][1] : 0;
+      const ofx = old && ox !== prev[0], ofy = old && oy !== prev[1];
       for (let dy = 0; dy < n; dy++) {
-        for (let dx = 0; dx < n; dx++) {
-          if (round && (dx + 0.5 - n / 2) ** 2 + (dy + 0.5 - n / 2) ** 2 > r2) continue;
-          // Para el espejo, el pincel se refleja también (por eso restamos)
-          const ax = px === x ? px - off + dx : px + off - dx;
-          const ay = py === y ? py - off + dy : py + off - dy;
+        const ay = fy ? py + off - dy : py - off + dy;
+        const x0 = fx ? px + off - b[dy] : px - off + a[dy];
+        const x1 = fx ? px + off - a[dy] : px - off + b[dy];
+        let s0 = 1, s1 = 0;   // tramo ya pintado por el punto anterior
+        if (old) {
+          const pd = ofy ? oy + off - ay : ay - oy + off;
+          if (pd >= 0 && pd < n) { s0 = ofx ? ox + off - b[pd] : ox - off + a[pd]; s1 = ofx ? ox + off - a[pd] : ox - off + b[pd]; }
+        }
+        for (let ax = x0; ax <= x1; ax++) {
+          if (ax >= s0 && ax <= s1) { ax = s1; continue; }
           if (paint ? paint(ax, ay) : this._set(ax, ay, c)) changed = true;
         }
       }
@@ -448,22 +484,30 @@ export class DrawMode {
         return this._set(ax, ay, shadeColor(cel[i], s.shadeDir));
       };
     }
-    const changed = this._plot(x, y, s.color, n, paint);
+    // Con pixel perfect (1 px) no hay solape que aprovechar
+    const changed = this._plot(x, y, s.color, n, paint, n > 1 && s.plotN === n ? s.plotAt : null);
+    s.plotAt = [x, y]; s.plotN = n;
     // Pixel perfect: quita las esquinas dobles de las líneas a mano alzada
     if (this.pixelPerfect && n === 1 && (s.tool === 'pencil' || s.tool === 'eraser')) {
       const pts = s.pts;
-      pts.push([x, y]);
+      pts.push([x, y, changed]);
       if (pts.length >= 3) {
         const [a, b, c] = pts.slice(-3);
         if ((a[0] === b[0] || a[1] === b[1]) && (c[0] === b[0] || c[1] === b[1]) && a[0] !== c[0] && a[1] !== c[1]) {
-          for (const [px, py] of this._mirrorPoints(b[0], b[1])) {
-            if (px >= 0 && py >= 0 && px < w && py < this.doc.height) this._set(px, py, s.before.d[py * w + px]);
-          }
+          // Si el trazo ya había pasado por esa esquina (un cruce), se queda
+          if (b[2]) for (const [px, py] of this._mirrorPoints(b[0], b[1])) this._revert(px, py, s.before.d);
           pts.splice(pts.length - 2, 1);
         }
       }
     }
     return changed;
+  }
+
+  /** Devuelve una celda a como estaba antes del trazo. */
+  _revert(x, y, d) {
+    const { width: w, height: h } = this.doc;
+    if (this.tilePreview && this.doc.tile) { x = ((x % w) + w) % w; y = ((y % h) + h) % h; }
+    if (x >= 0 && y >= 0 && x < w && y < h) this._set(x, y, d[y * w + x]);
   }
 
   onMove(x, y, e) {
@@ -521,7 +565,16 @@ export class DrawMode {
   /* ---------- Formas: línea, rectángulo y elipse ---------- */
   _drawShape() {
     const s = this.stroke;
-    this.cel().set(s.before.d);
+    // Borra solo la vista previa anterior, sin recorrer todo el lienzo
+    const w = this.doc.width, h = this.doc.height, wrap = this.tilePreview && this.doc.tile;
+    if (s.cells) for (const i of s.cells) this._set(i % w, (i / w) | 0, s.before.d[i]);
+    const cells = s.cells = [];
+    const paint = (ax, ay) => {
+      if (wrap) { ax = ((ax % w) + w) % w; ay = ((ay % h) + h) % h; }
+      if (!this._set(ax, ay, s.color)) return false;
+      cells.push(ay * w + ax);
+      return true;
+    };
     const pts = new Map();
     const add = (x, y) => pts.set(y * 65536 + x, [x, y]);
     const { x0, y0, x1, y1 } = s;
@@ -530,9 +583,10 @@ export class DrawMode {
       bresenham(x0, y0, x1, y0, add); bresenham(x1, y0, x1, y1, add);
       bresenham(x1, y1, x0, y1, add); bresenham(x0, y1, x0, y0, add);
     } else ellipseRect(x0, y0, x1, y1, add);
-    for (const [x, y] of pts.values()) this._plot(x, y, s.color);
-    s.changed = true;
-    this._recomposite();
+    let prev = null;
+    for (const p of pts.values()) { this._plot(p[0], p[1], s.color, this.brush, paint, prev); prev = p; }
+    s.changed = cells.length > 0;
+    this._afterPaint();
   }
 
   /* ---------- Selección ---------- */
@@ -884,7 +938,7 @@ export class DrawMode {
     this._updateUndoUI();
     this._scheduleThumbs();
     this.viewport.requestRender();
-    this.tl.record();
+    this.tl.record({ only: before.t === 'px' ? before.f : -1 });
     this.saveSession();
   }
 
@@ -1545,18 +1599,56 @@ export class DrawMode {
   /* =========================================================
    * Renderizado
    * ========================================================= */
+  _renderGrid(ctx, v) {
+    const { width: w, height: h } = this.doc;
+    const x0 = v.ox, y0 = v.oy, W = w * v.scale, H = h * v.scale;
+    // Cuadrícula (solo si las celdas son suficientemente grandes)
+    if (this.showGrid && v.scale >= 5) {
+      const cx0 = Math.max(0, Math.floor(-x0 / v.scale)), cx1 = Math.min(w, Math.ceil((v.width - x0) / v.scale));
+      const cy0 = Math.max(0, Math.floor(-y0 / v.scale)), cy1 = Math.min(h, Math.ceil((v.height - y0) / v.scale));
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(128,128,140,.32)';
+      ctx.beginPath();
+      for (let x = cx0; x <= cx1; x++) { const px = Math.round(x0 + x * v.scale) + 0.5; ctx.moveTo(px, y0 + cy0 * v.scale); ctx.lineTo(px, y0 + cy1 * v.scale); }
+      for (let y = cy0; y <= cy1; y++) { const py = Math.round(y0 + y * v.scale) + 0.5; ctx.moveTo(x0 + cx0 * v.scale, py); ctx.lineTo(x0 + cx1 * v.scale, py); }
+      ctx.stroke();
+      // Líneas guía cada 8 celdas
+      if (w > 16 || h > 16) {
+        ctx.strokeStyle = 'rgba(128,128,150,.6)';
+        ctx.beginPath();
+        for (let x = 8; x < w; x += 8) { const px = Math.round(x0 + x * v.scale) + 0.5; ctx.moveTo(px, y0); ctx.lineTo(px, y0 + H); }
+        for (let y = 8; y < h; y += 8) { const py = Math.round(y0 + y * v.scale) + 0.5; ctx.moveTo(x0, py); ctx.lineTo(x0 + W, py); }
+        ctx.stroke();
+      }
+    }
+
+    // Cuadrícula de mosaicos
+    const tile = this.doc.tile;
+    if (tile && tile.w * v.scale >= 4) {
+      ctx.save();
+      ctx.strokeStyle = this.app.accent();
+      ctx.globalAlpha = 0.75;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      for (let x = tile.w; x < w; x += tile.w) { const px = Math.round(x0 + x * v.scale) + 0.5; ctx.moveTo(px, y0); ctx.lineTo(px, y0 + H); }
+      for (let y = tile.h; y < h; y += tile.h) { const py = Math.round(y0 + y * v.scale) + 0.5; ctx.moveTo(x0, py); ctx.lineTo(x0 + W, py); }
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
   render(ctx, v) {
     const { width: w, height: h } = this.doc;
-    if (this.imgDirty) { this.offCtx.putImageData(this.imgData, 0, 0); this.imgDirty = false; }
+    if (this.imgDirty) {
+      const b = this.dirtyBox;
+      if (b) this.offCtx.putImageData(this.imgData, 0, 0, b[0], b[1], b[2] - b[0] + 1, b[3] - b[1] + 1);
+      else this.offCtx.putImageData(this.imgData, 0, 0);
+      this.imgDirty = false; this.dirtyBox = null;
+    }
     const x0 = v.ox, y0 = v.oy, W = w * v.scale, H = h * v.scale;
 
     // Sombra del lienzo y fondo de transparencia (tablero)
-    ctx.save();
-    ctx.shadowColor = 'rgba(0,0,0,.35)';
-    ctx.shadowBlur = 24;
-    ctx.fillStyle = '#888';
-    ctx.fillRect(x0, y0, W, H);
-    ctx.restore();
+    softShadow(ctx, x0, y0, W, H);
     if (!this.checker) this.checker = makeCheckerPattern(ctx, 8, ...this.app.checkerColors());
     ctx.fillStyle = this.checker;
     ctx.fillRect(x0, y0, W, H);
@@ -1591,38 +1683,11 @@ export class DrawMode {
       ctx.globalAlpha = 1;
     }
 
-    // Cuadrícula (solo si las celdas son suficientemente grandes)
-    if (this.showGrid && v.scale >= 5) {
-      const cx0 = Math.max(0, Math.floor(-x0 / v.scale)), cx1 = Math.min(w, Math.ceil((v.width - x0) / v.scale));
-      const cy0 = Math.max(0, Math.floor(-y0 / v.scale)), cy1 = Math.min(h, Math.ceil((v.height - y0) / v.scale));
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = 'rgba(128,128,140,.32)';
-      ctx.beginPath();
-      for (let x = cx0; x <= cx1; x++) { const px = Math.round(x0 + x * v.scale) + 0.5; ctx.moveTo(px, y0 + cy0 * v.scale); ctx.lineTo(px, y0 + cy1 * v.scale); }
-      for (let y = cy0; y <= cy1; y++) { const py = Math.round(y0 + y * v.scale) + 0.5; ctx.moveTo(x0 + cx0 * v.scale, py); ctx.lineTo(x0 + cx1 * v.scale, py); }
-      ctx.stroke();
-      // Líneas guía cada 8 celdas
-      if (w > 16 || h > 16) {
-        ctx.strokeStyle = 'rgba(128,128,150,.6)';
-        ctx.beginPath();
-        for (let x = 8; x < w; x += 8) { const px = Math.round(x0 + x * v.scale) + 0.5; ctx.moveTo(px, y0); ctx.lineTo(px, y0 + H); }
-        for (let y = 8; y < h; y += 8) { const py = Math.round(y0 + y * v.scale) + 0.5; ctx.moveTo(x0, py); ctx.lineTo(x0 + W, py); }
-        ctx.stroke();
-      }
-    }
-
-    // Cuadrícula de mosaicos
-    const tile = this.doc.tile;
-    if (tile && tile.w * v.scale >= 4) {
-      ctx.save();
-      ctx.strokeStyle = this.app.accent();
-      ctx.globalAlpha = 0.75;
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      for (let x = tile.w; x < w; x += tile.w) { const px = Math.round(x0 + x * v.scale) + 0.5; ctx.moveTo(px, y0); ctx.lineTo(px, y0 + H); }
-      for (let y = tile.h; y < h; y += tile.h) { const py = Math.round(y0 + y * v.scale) + 0.5; ctx.moveTo(x0, py); ctx.lineTo(x0 + W, py); }
-      ctx.stroke();
-      ctx.restore();
+    // Cuadrícula y mosaicos: no cambian mientras dibujas, se reutiliza la copia guardada
+    const tl = this.doc.tile;
+    if ((this.showGrid && v.scale >= 5) || (tl && tl.w * v.scale >= 4)) {
+      const key = [w, h, this.showGrid, tl ? tl.w + 'x' + tl.h : '', this.uiRev | 0].join();
+      this.gridLayer.draw(ctx, v, this.viewport.dpr, key, (c) => this._renderGrid(c, v));
     }
 
     // Ejes de espejo
@@ -2491,7 +2556,7 @@ export class DrawMode {
         app: 'PIXORA', version: '1.9', image, format: 'RGBA8888',
         size: { w: cols * fw, h: rows * fh }, scale: String(scale),
         frameTags: this.doc.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, direction: this.doc.loop === 'pingpong' ? 'pingpong' : 'forward', color: t.color })),
-        layers: this.doc.layers.map((l) => ({ name: l.name, opacity: Math.round((l.opacity ?? 1) * 255), blendMode: 'normal' })),
+        layers: this.doc.layers.filter((l) => !l.ref).map((l) => ({ name: l.name, opacity: Math.round((l.opacity ?? 1) * 255), blendMode: l.blend || 'normal' })),
       },
     };
   }
@@ -2643,7 +2708,7 @@ export class DrawMode {
    * Sesión (autoguardado para no perder nada al recargar)
    * ========================================================= */
   _saveSession() {
-    if (this.tl && !this.stroke) this.tl.record();
+    if (this.tl && !this.stroke) { this.tl.record(); this.tl.tidy(); }
     const ok = saveJSON('session:draw', {
       doc: serializeDraw(this.doc),
       dirty: this.dirty,
@@ -2656,7 +2721,7 @@ export class DrawMode {
 
   activate() { this.viewport._resize(); }
 
-  themeChanged() { this.checker = null; this.viewport.requestRender(); }
+  themeChanged() { this.checker = null; this.uiRev = (this.uiRev | 0) + 1; this.viewport.requestRender(); }
 
   handleKey(e) {
     const k = e.key.toLowerCase();

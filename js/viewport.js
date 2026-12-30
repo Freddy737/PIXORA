@@ -156,6 +156,7 @@ export class PixelViewport {
   _resize() {
     const r = this.host.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return; // vista oculta
+    if (this._rect) this._rect = r;
     const prevW = this.width, prevH = this.height;
     this.width = r.width; this.height = r.height;
     this.dpr = Math.min(window.devicePixelRatio || 1, 3);
@@ -195,8 +196,9 @@ export class PixelViewport {
     }
   }
 
+  /** Durante un gesto el contenedor no se mueve: medimos su posición una sola vez. */
   _local(e) {
-    const r = this.host.getBoundingClientRect();
+    const r = this._rect || this.host.getBoundingClientRect();
     return [e.clientX - r.left, e.clientY - r.top];
   }
 
@@ -239,13 +241,19 @@ export class PixelViewport {
     el.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' && e.button > 2) return;
       try { el.setPointerCapture?.(e.pointerId); } catch { /* algunos controladores de tableta no lo permiten */ }
+      if (!this.pointers.size) this._rect = el.getBoundingClientRect();
       const [x, y] = this._local(e);
       this.pointers.set(e.pointerId, { x, y });
 
       if (e.pointerType !== 'pen') this._flushPen();
       if (this.pointers.size >= 2) {
         // Segundo dedo: cancelamos el trazo en curso y empezamos pellizco.
-        if (this.mode === 'draw') { this._stab = null; this.h.onCancel?.(); }
+        // Si el trazo ya iba avanzado (se apoyó la mano sin querer), se conserva.
+        if (this.mode === 'draw') {
+          const g = this._gesture;
+          this._stab = null;
+          if (g && performance.now() - g.t > 300 && g.moved > 16) this.h.onUp?.(e); else this.h.onCancel?.();
+        }
         this._startPinch();
         return;
       }
@@ -261,8 +269,10 @@ export class PixelViewport {
       }
       this.mode = 'draw';
       this.drawPointer = e.pointerId;
+      this._gesture = { t: performance.now(), x, y, moved: 0 };
       const [cx, cy] = this.screenToCell(x, y);
-      if (this._penHold && e.pointerType === 'pen') {
+      const hold = this._penHold;
+      if (hold && e.pointerType === 'pen' && Math.hypot(x - hold.x, y - hold.y) <= 24) {
         // Tabletas (Huion, Wacom…): la punta a veces pierde contacto un instante.
         // Si vuelve a tocar enseguida, continuamos el mismo trazo en lugar de empezar otro.
         clearTimeout(this._penHold.t);
@@ -290,6 +300,8 @@ export class PixelViewport {
       }
       const [cx, cy] = this.screenToCell(x, y);
       if (this.mode === 'draw' && e.pointerId === this.drawPointer) {
+        const g = this._gesture;
+        if (g) g.moved = Math.max(g.moved, Math.hypot(x - g.x, y - g.y));
         // Usamos los eventos agrupados para no perder celdas en trazos rápidos.
         const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
         for (const ce of evs.length ? evs : [e]) {
@@ -324,7 +336,7 @@ export class PixelViewport {
           // Lápiz: esperamos un momento por si la punta solo rebotó, y nunca
           // deshacemos el trazo por un «pointercancel» del controlador.
           this._flushPen();
-          this._penHold = { t: setTimeout(() => this._flushPen(), 90) };
+          this._penHold = { x: this._local(e)[0], y: this._local(e)[1], t: setTimeout(() => this._flushPen(), 90) };
         } else if (e.type === 'pointercancel') this.h.onCancel?.();
         else this.h.onUp?.(e);
       } else if (this.mode === 'pan' && this.pointers.size === 0) {
@@ -337,7 +349,7 @@ export class PixelViewport {
       } else if (this.mode === 'wait' && this.pointers.size === 0) {
         this.mode = 'idle';
       }
-      if (this.pointers.size === 0 && this.mode !== 'idle') this.mode = 'idle';
+      if (this.pointers.size === 0) { this._rect = null; if (this.mode !== 'idle') this.mode = 'idle'; }
       this.updateCursor();
     };
     el.addEventListener('pointerup', end);
@@ -398,6 +410,56 @@ export class PixelViewport {
     const [p] = [...this.pointers.values()];
     this.mode = 'pan';
     this.panStart = { x: p.x, y: p.y, ox: this.ox, oy: this.oy };
+  }
+}
+
+/**
+ * Sombra suave alrededor de un rectángulo. Usa unos pocos bordes translúcidos en
+ * lugar de shadowBlur, que en celulares es muy lento y se repetía en cada cuadro.
+ */
+export function softShadow(ctx, x, y, w, h, dy = 0) {
+  ctx.fillStyle = 'rgba(0,0,0,.045)';
+  for (let r = 2; r <= 16; r += 2) {
+    // Solo el marco: el interior lo tapa el lienzo
+    ctx.fillRect(x - r, y - r + dy, w + r * 2, r);
+    ctx.fillRect(x - r, y + h + dy, w + r * 2, r);
+    ctx.fillRect(x - r, y + dy, r, h);
+    ctx.fillRect(x + w, y + dy, r, h);
+  }
+}
+
+/**
+ * Capa guardada de lo que no cambia mientras dibujas (cuadrícula, números…).
+ * Solo se guarda cuando la vista lleva dos cuadros quieta: así el zoom y el
+ * desplazamiento no pagan el costo de rehacerla en cada cuadro.
+ */
+export class StaticLayer {
+  _key(view, dpr, key) { return [key, view.scale, view.ox, view.oy, view.width, view.height, dpr].join('|'); }
+
+  /** ¿La copia guardada corresponde a esta vista y contenido? */
+  matches(view, dpr, key) { return this.key === this._key(view, dpr, key); }
+
+  invalidate() { this.key = this.seen = null; }
+
+  /** paint(ctx) dibuja el contenido. Devuelve true si se usó la copia guardada. */
+  draw(ctx, view, dpr, key, paint) {
+    const k = this._key(view, dpr, key);
+    if (this.key !== k) {
+      if (this.seen !== k) { this.seen = k; paint(ctx); return false; }
+      const W = Math.round(view.width * dpr), H = Math.round(view.height * dpr);
+      if (!this.canvas) { this.canvas = document.createElement('canvas'); this.ctx = this.canvas.getContext('2d'); }
+      if (this.canvas.width !== W || this.canvas.height !== H) { this.canvas.width = W; this.canvas.height = H; }
+      this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+      this.ctx.clearRect(0, 0, W, H);
+      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      paint(this.ctx);
+      this.key = k;
+    }
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(this.canvas, 0, 0);
+    ctx.restore();
+    return true;
   }
 }
 

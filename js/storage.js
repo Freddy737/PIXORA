@@ -145,6 +145,13 @@ export function storageUsage() {
 import { sanitizeTimelapse } from './timelapse.js';
 import { compositeInto, sanitizeTags } from './layers.js';
 
+/** Color a texto: #rrggbb, o #rrggbbaa si es semitransparente. */
+const colorToText = (c) => intToHex(c) + ((c >>> 24) < 255 ? (c >>> 24).toString(16).padStart(2, '0') : '');
+function textToColor(t) {
+  const m = /^#([0-9a-f]{6})([0-9a-f]{2})$/i.exec(t);
+  return m ? ((parseInt(m[2], 16) << 24) | parseInt(m[1], 16)) >>> 0 : hexToInt(t) || 0;
+}
+
 export function serializeDraw(doc) {
   const map = new Map();
   const palette = [];
@@ -154,7 +161,7 @@ export function serializeDraw(doc) {
       const c = px[i];
       if (c === 0) { idx[i] = -1; continue; }
       let k = map.get(c);
-      if (k === undefined) { k = palette.length; map.set(c, k); palette.push(intToHex(c)); }
+      if (k === undefined) { k = palette.length; map.set(c, k); palette.push(colorToText(c)); }
       idx[i] = k;
     }
     return rleEncode(idx);
@@ -188,7 +195,7 @@ export function serializeDraw(doc) {
 export function deserializeDraw(obj) {
   const w = obj.width | 0, h = obj.height | 0;
   if (w < 1 || h < 1 || w > 1024 || h > 1024) throw new Error('Tamaño de lienzo no válido');
-  const pal = (obj.palette || []).map((hx) => hexToInt(hx) || 0);
+  const pal = (obj.palette || []).map(textToColor);
   const dec = (data) => {
     const idx = rleDecode(data, w * h);
     const px = new Uint32Array(w * h);

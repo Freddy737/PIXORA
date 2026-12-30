@@ -215,16 +215,16 @@ main { position: relative; min-height: 0; }
   position: absolute; left: 12px; bottom: 12px; display: flex; gap: 8px;
   font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-2); pointer-events: none;
 }
-.stage-hud span, .zoom-val { background: color-mix(in srgb, var(--surface) 85%, transparent); border: 1px solid var(--border); padding: 4px 8px; border-radius: 7px; backdrop-filter: blur(6px); }
+.stage-hud span, .zoom-val { background: color-mix(in srgb, var(--surface) 85%, transparent); border: 1px solid var(--border); padding: 4px 8px; border-radius: 7px; }
 .zoom-ctrl {
   position: absolute; right: 12px; bottom: 12px; display: flex; align-items: center; gap: 4px;
   padding: 4px; border-radius: 11px;
   background: color-mix(in srgb, var(--surface) 88%, transparent); border: 1px solid var(--border);
-  backdrop-filter: blur(6px); box-shadow: var(--shadow);
+  box-shadow: var(--shadow);
 }
 .zoom-ctrl .btn { height: 32px; width: 32px; background: transparent; border: 0; }
 .zoom-ctrl .btn:hover { background: var(--surface-2); }
-.zoom-val { border: 0; background: transparent; min-width: 52px; text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; padding: 0; backdrop-filter: none; }
+.zoom-val { border: 0; background: transparent; min-width: 52px; text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; padding: 0; }
 .stage-hint {
   position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
   background: color-mix(in srgb, var(--surface) 92%, transparent); border: 1px solid var(--border);

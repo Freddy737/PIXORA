@@ -55,10 +55,18 @@ export class TimelapseRecorder {
     }
   }
 
-  /** Compara con la sombra y guarda un paso si hubo cambios. */
-  record({ silentTime = false } = {}) {
+  /**
+   * Compara con la sombra y guarda un paso si hubo cambios.
+   * "only" indica el único fotograma que pudo cambiar (evita revisar toda la animación).
+   */
+  record({ silentTime = false, only = -1 } = {}) {
     const frames = this.getFrames();
-    const parts = diffFrames(this.shadow, frames, this.offset, this.blank);
+    const one = only >= 0 && frames.length === this.shadow.length && frames[only] ? only : -1;
+    let parts;
+    if (one >= 0) {
+      const runs = diffRuns(this.shadow[one], frames[one], this.offset);
+      parts = runs ? 'F' + one.toString(36) + '|' + runs : '';
+    } else parts = diffFrames(this.shadow, frames, this.offset, this.blank);
     if (!parts) return false;
     const now = performance.now();
     let dt = 0;
@@ -68,9 +76,20 @@ export class TimelapseRecorder {
     const step = Math.round(dt).toString(36) + '~' + parts;
     this.data.steps.push(step);
     this.chars += step.length;
-    this.shadow = frames.map((f) => f.slice());
-    if (this.chars > MAX_CHARS) this._compact();
+    if (one >= 0) this.shadow[one].set(frames[one]);
+    else this.shadow = frames.map((f) => f.slice());
     return true;
+  }
+
+  /**
+   * Resume la grabación si ocupa demasiado. Se llama al autoguardar, no al
+   * soltar el trazo: recorre todo el proceso y se notaría al dibujar.
+   */
+  tidy() {
+    if (this.chars <= (this.limit || MAX_CHARS)) return;
+    for (let k = 0; k < 3 && this.chars > MAX_CHARS * 0.7 && this.data.steps.length > 60; k++) this._compact();
+    // Un dibujo muy detallado puede no bajar más: no lo reintentamos en cada guardado
+    this.limit = Math.max(MAX_CHARS, this.chars * 1.25);
   }
 
   /** Une los pasos de dos en dos cuando la grabación ocupa demasiado. */
@@ -78,7 +97,7 @@ export class TimelapseRecorder {
     const { steps } = this.data;
     const out = [];
     let state = [this.blank()];
-    let keep = [this.blank()];
+    const keep = [this.blank()];
     let acc = 0;
     for (let k = 0; k < steps.length; k++) {
       acc += applyStep(steps[k], state, this.offset, this.blank).dt;
@@ -86,7 +105,7 @@ export class TimelapseRecorder {
         const parts = diffFrames(keep, state, this.offset, this.blank);
         if (parts) out.push(Math.round(acc).toString(36) + '~' + parts);
         acc = 0;
-        keep = state.map((f) => f.slice());
+        for (let j = k - (k % 2); j <= k; j++) applyStep(steps[j], keep, this.offset, this.blank);
       }
     }
     this.data.steps = out;

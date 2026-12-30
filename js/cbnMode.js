@@ -14,7 +14,7 @@
  * celdas visibles usando glifos pre-renderizados (rápido incluso a 128×128).
  */
 import { Pro, FREE } from './pro.js';
-import { PixelViewport } from './viewport.js';
+import { PixelViewport, StaticLayer, softShadow } from './viewport.js';
 import { History } from './history.js';
 import {
   clamp, intToHex, intToRgb, contrastColor, luminance, debounce, makeCanvas, bresenham,
@@ -48,6 +48,9 @@ export class CbnMode {
     this.src = null;      // imagen subida (para la configuración)
     this.preview = null;  // resultado previo a crear la hoja
 
+    this.sheetLayer = new StaticLayer();
+    this.sheetRev = 0;
+    this.touched = new Set();   // celdas pintadas desde el último cuadro
     this.viewport = new PixelViewport($('#cbn-stage'), {
       render: (ctx, v) => this.render(ctx, v),
       onDown: (x, y, e) => this.onDown(x, y, e),
@@ -242,6 +245,7 @@ export class CbnMode {
     const n = this.doc.cols * this.doc.rows;
     for (let i = 0; i < n; i++) this._writeLayer(i);
     this.layerDirty = true;
+    this.sheetRev++;
     this.viewport.requestRender();
   }
 
@@ -275,6 +279,7 @@ export class CbnMode {
     if (prev === t) { this.correct--; this.correctPer[t]--; }
     if (next === t) { this.correct++; this.correctPer[t]++; }
     this._writeLayer(i);
+    this.touched.add(i);
     if (next >= 0) this.viewport.pulse(x, y);
     return true;
   }
@@ -364,13 +369,13 @@ export class CbnMode {
   }
 
   undo() {
-    if (this.stroke) return;
+    if (!this.doc || this.stroke) return;
     const prev = this.history.undo(this.doc.painted.slice());
     if (prev) this._restore(prev);
   }
 
   redo() {
-    if (this.stroke) return;
+    if (!this.doc || this.stroke) return;
     const next = this.history.redo(this.doc.painted.slice());
     if (next) this._restore(next);
   }
@@ -530,28 +535,9 @@ export class CbnMode {
     return g;
   }
 
-  render(ctx, v) {
-    if (!this.doc) return;
-    const { cols, rows, target, painted, palette } = this.doc;
-    const s = v.scale, x0 = v.ox, y0 = v.oy, W = cols * s, H = rows * s;
-
-    // Sombra de la hoja
-    ctx.save();
-    ctx.shadowColor = 'rgba(0,0,0,.35)';
-    ctx.shadowBlur = 28;
-    ctx.shadowOffsetY = 6;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(x0, y0, W, H);
-    ctx.restore();
-
-    ctx.imageSmoothingEnabled = false;
-    if (this.view === 'colored') {
-      ctx.drawImage(this.solution, x0, y0, W, H);
-    } else {
-      if (this.layerDirty) { this.layerCtx.putImageData(this.layerData, 0, 0); this.layerDirty = false; }
-      ctx.drawImage(this.layer, x0, y0, W, H);
-    }
-
+  _renderSheet(ctx, v) {
+    const { cols, rows } = this.doc;
+    const s = v.scale, x0 = v.ox, y0 = v.oy;
     // Rango de celdas visibles
     const cx0 = Math.max(0, Math.floor(-x0 / s)), cx1 = Math.min(cols, Math.ceil((v.width - x0) / s));
     const cy0 = Math.max(0, Math.floor(-y0 / s)), cy1 = Math.min(rows, Math.ceil((v.height - y0) / s));
@@ -576,30 +562,80 @@ export class CbnMode {
       // solo para el texto, así los números no se deforman.
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
-      for (let y = cy0; y < cy1; y++) {
-        for (let x = cx0; x < cx1; x++) {
-          const i = y * cols + x;
-          const t = target[i];
-          if (t < 0) continue;
-          const p = painted[i];
-          if (p === t) continue; // correcta: se oculta el número
-          let color = '#3c3c46';
-          if (p >= 0) color = contrastColor(palette[p]);
-          else if (this.highlight && t === this.selected) color = contrastColor(this.highlightColor);
-          ctx.drawImage(this._glyph(t + 1, color, cellPx), x0 + x * s, y0 + y * s, s, s);
-          if (p >= 0) {
-            // Celda pintada con un color equivocado: marca roja en la esquina
-            ctx.fillStyle = '#ff3b4f';
-            ctx.beginPath();
-            const px = x0 + (x + 1) * s, py = y0 + y * s, m = s * 0.32;
-            ctx.moveTo(px - m, py); ctx.lineTo(px, py); ctx.lineTo(px, py + m); ctx.closePath();
-            ctx.fill();
-          }
-        }
-      }
+      for (let y = cy0; y < cy1; y++) for (let x = cx0; x < cx1; x++) this._drawNumber(ctx, v, x, y, cellPx);
     }
+    ctx.imageSmoothingEnabled = false;
+  }
+
+  /** Número (y marca de error) de una celda. */
+  _drawNumber(ctx, v, x, y, cellPx) {
+    const { cols, target, painted, palette } = this.doc;
+    const s = v.scale, x0 = v.ox, y0 = v.oy;
+    const i = y * cols + x;
+    const t = target[i];
+    if (t < 0) return;
+    const p = painted[i];
+    if (p === t) return; // correcta: se oculta el número
+    let color = '#3c3c46';
+    if (p >= 0) color = contrastColor(palette[p]);
+    else if (this.highlight && t === this.selected) color = contrastColor(this.highlightColor);
+    ctx.drawImage(this._glyph(t + 1, color, cellPx), x0 + x * s, y0 + y * s, s, s);
+    if (p >= 0) {
+      // Celda pintada con un color equivocado: marca roja en la esquina
+      ctx.fillStyle = '#ff3b4f';
+      ctx.beginPath();
+      const px = Math.round(x0 + (x + 1) * s), py = Math.round(y0 + y * s) + 1, m = s * 0.32;
+      ctx.moveTo(px - m, py); ctx.lineTo(px, py); ctx.lineTo(px, py + m); ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  /** Rehace en la copia guardada solo las celdas que cambiaron. */
+  _repaintNumbers(ctx, v, cells) {
+    if (this.view !== 'template' || this.hideNumbers || v.scale < MIN_NUMBER_SCALE) return;
+    const { cols } = this.doc, s = v.scale;
+    const cellPx = Math.max(4, Math.ceil(s * this.viewport.dpr));
+    ctx.imageSmoothingEnabled = true;
+    for (const i of cells) {
+      const x = i % cols, y = (i / cols) | 0, px = v.ox + x * s, py = v.oy + y * s;
+      if (px + s < 0 || py + s < 0 || px > v.width || py > v.height) continue;
+      // Se borra la celda con sus bordes y se vuelven a trazar
+      const ax = Math.round(px), ay = Math.round(py), bx = Math.round(px + s), by = Math.round(py + s);
+      ctx.clearRect(ax, ay, bx - ax + 1, by - ay + 1);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(0,0,0,.22)';
+      ctx.strokeRect(ax + 0.5, ay + 0.5, bx - ax, by - ay);
+      this._drawNumber(ctx, v, x, y, cellPx);
+    }
+  }
+
+  render(ctx, v) {
+    if (!this.doc) return;
+    const { cols, rows } = this.doc;
+    const s = v.scale, x0 = v.ox, y0 = v.oy, W = cols * s, H = rows * s;
+
+    // Sombra de la hoja
+    softShadow(ctx, x0, y0, W, H, 4);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(x0, y0, W, H);
 
     ctx.imageSmoothingEnabled = false;
+    if (this.view === 'colored') {
+      ctx.drawImage(this.solution, x0, y0, W, H);
+    } else {
+      if (this.layerDirty) { this.layerCtx.putImageData(this.layerData, 0, 0); this.layerDirty = false; }
+      ctx.drawImage(this.layer, x0, y0, W, H);
+    }
+
+    // Cuadrícula y números: copia guardada; al pintar solo se rehacen las celdas tocadas
+    const key = [this.sheetRev, this.view, this.hideNumbers, this.highlight, this.selected].join();
+    const L = this.sheetLayer;
+    if (this.touched.size) {
+      if (L.matches(v, this.viewport.dpr, key)) this._repaintNumbers(L.ctx, v, this.touched);
+      else L.invalidate();
+      this.touched = new Set();
+    }
+    L.draw(ctx, v, this.viewport.dpr, key, (c) => this._renderSheet(c, v));
 
     // Borde exterior de la hoja
     ctx.strokeStyle = 'rgba(0,0,0,.45)';
@@ -687,7 +723,7 @@ export class CbnMode {
    * Sesión
    * ========================================================= */
   _saveSession() {
-    if (this.tl && this.doc) this.tl.record();
+    if (this.tl && this.doc) { this.tl.record(); this.tl.tidy(); }
     const ok = saveJSON('session:cbn', {
       doc: this.doc ? serializeCbn(this.doc) : null,
       dirty: !!this.dirty,
